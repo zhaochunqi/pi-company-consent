@@ -32,11 +32,11 @@ pi --company-research=local     # adds read-only file tools under the current di
 
 Session state is stored in the Pi session file:
 
-- Unknown, mixed, or personal history stays personal forever.
+- The latest channel marker wins; flags cannot upgrade unknown or existing history, but `/company` can after explicit confirmation when conversation exists.
 - Resuming a company session asks again; non-interactive resume needs `--company`.
-- `/private` permanently downgrades a session to personal and restores its original tools.
+- `/private` downgrades a session to personal and restores its original tools; `/company` upgrades it again.
 - `/model` and Ctrl+P cannot bypass the active channel.
-- The footer shows `PERSONAL` or `COMPANY`; the session name carries the same prefix.
+- The footer shows `PERSONAL` or `COMPANY`. User session names are left untouched; leftover marker-only names are cleared.
 
 Research restrictions:
 

@@ -69,13 +69,13 @@ export function parseFlags(flags: ConsentFlags, originalTools: string[]): Parsed
 	return { explicit, state: personal };
 }
 
-/** A personal marker anywhere in the session file wins over every company marker. */
+/** The latest marker wins, so an explicit /company upgrade can override an earlier personal marker. */
 export function restoreState(entries: StoredEntry[], fallbackTools: string[]): ChannelState | undefined {
 	let restored: ChannelState | undefined;
 	for (const entry of entries) {
 		if (entry.type !== "custom" || entry.customType !== STATE_ENTRY || !entry.data) continue;
 		const data = entry.data as Partial<ChannelState>;
-		if (data.channel === "personal") return personalState(data.originalTools ?? fallbackTools);
+		if (data.channel === "personal") restored = personalState(data.originalTools ?? fallbackTools);
 		if (data.channel === "company") {
 			restored = companyState(
 				data.originalTools ?? fallbackTools,
@@ -90,9 +90,9 @@ export function hasConversation(entries: StoredEntry[]): boolean {
 	return entries.some((entry) => entry.type === "message" || entry.type === "custom_message");
 }
 
-export function sessionNameFor(channel: Channel, current?: string): string {
-	const base = current?.replace(/^\[(?:COMPANY|PERSONAL)\]\s*/u, "").trim();
-	return `[${channel === "company" ? "COMPANY" : "PERSONAL"}]${base ? ` ${base}` : ""}`;
+/** Names that only carry an old channel marker and no user title. */
+export function isMarkerOnlyName(name: string | undefined): boolean {
+	return Boolean(name && /^\[(?:COMPANY|PERSONAL)\]$/u.test(name.trim()));
 }
 
 export function pathIsWithinCwd(input: unknown, cwd: string, canonicalize: (path: string) => string = realpathSync): boolean {
@@ -157,7 +157,6 @@ export default function companyConsent(pi: ExtensionAPI): void {
 				ctx.ui.theme.fg(company ? "warning" : "success", `${company ? "COMPANY" : "PERSONAL"}${suffix}`),
 			);
 		}
-		pi.setSessionName(sessionNameFor(activeState.channel, pi.getSessionName()));
 	}
 
 	function availableTools(names: readonly string[]): string[] {
@@ -187,13 +186,16 @@ export default function companyConsent(pi: ExtensionAPI): void {
 		return ok;
 	}
 
-	async function applyState(ctx: ExtensionContext, requested: ChannelState, persist: boolean): Promise<void> {
+	async function applyState(ctx: ExtensionContext, requested: ChannelState, persist: boolean): Promise<boolean> {
 		applying = true;
 		try {
 			let next = companyState(requested.originalTools, requested.research);
 			if (requested.channel === "personal") next = personalState(requested.originalTools);
+			let applied = true;
 			if (next.channel === "company" && !(await setChannelModel(ctx, "company"))) {
 				next = personalState(requested.originalTools);
+				applied = false;
+				persist = false;
 			}
 			if (next.channel === "company" && next.research) applyResearchTools(next);
 			if (next.channel === "personal") {
@@ -211,6 +213,7 @@ export default function companyConsent(pi: ExtensionAPI): void {
 					originalTools: next.originalTools,
 				});
 			}
+			return applied;
 		} finally {
 			applying = false;
 		}
@@ -248,7 +251,7 @@ export default function companyConsent(pi: ExtensionAPI): void {
 			next = restored;
 			persist = false;
 			if (flags.explicit && flags.state.channel === "company") {
-				notify(ctx, "This session is personal and cannot be upgraded to COMPANY.", "warning");
+				notify(ctx, "This session is personal. Use /company to upgrade it explicitly.", "warning");
 			}
 		} else if (restored?.channel === "company") {
 			if (flags.explicit) {
@@ -266,9 +269,14 @@ export default function companyConsent(pi: ExtensionAPI): void {
 				next = approved ? restored : personalState(restored.originalTools);
 			}
 		} else if (oldConversation) {
-			next = personalState(initialTools);
 			if (flags.explicit && flags.state.channel === "company") {
-				notify(ctx, "Unknown or mixed history cannot be authorized for COMPANY.", "warning");
+				next = personalState(initialTools);
+				notify(ctx, "Unknown or mixed history cannot be authorized for COMPANY by a flag. Use /company to upgrade explicitly.", "warning");
+			} else if (ctx.mode === "tui" && event.reason !== "reload") {
+				const choice = await ctx.ui.select("Data channel for this existing session", ["PERSONAL (default)", "COMPANY"]);
+				next = choice === "COMPANY" ? companyState(initialTools) : personalState(initialTools);
+			} else {
+				next = personalState(initialTools);
 			}
 		} else if (flags.explicit) {
 			next = flags.state;
@@ -279,6 +287,7 @@ export default function companyConsent(pi: ExtensionAPI): void {
 			next = choice === "COMPANY" ? companyState(initialTools) : personalState(initialTools);
 		}
 		await applyState(ctx, next, persist);
+		if (isMarkerOnlyName(pi.getSessionName())) pi.setSessionName("");
 	});
 
 	pi.on("model_select", async (event, ctx) => {
@@ -318,8 +327,33 @@ export default function companyConsent(pi: ExtensionAPI): void {
 		};
 	});
 
+	pi.registerCommand("company", {
+		description: "Upgrade this session to the company route",
+		handler: async (_args, ctx) => {
+			await ctx.waitForIdle();
+			if (activeState.channel === "company") {
+				notify(ctx, "This session is already COMPANY.");
+				return;
+			}
+			const entries = ctx.sessionManager.getEntries() as StoredEntry[];
+			if (hasConversation(entries)) {
+				if (!ctx.hasUI) return;
+				const approved = await ctx.ui.confirm(
+					"Upgrade session to COMPANY?",
+					"All existing conversation in this session will be sent to the company provider.",
+				);
+				if (!approved) {
+					notify(ctx, "Session remains PERSONAL.");
+					return;
+				}
+			}
+			const upgraded = await applyState(ctx, companyState(activeState.originalTools), true);
+			if (upgraded) notify(ctx, "Session upgraded to COMPANY.");
+		},
+	});
+
 	pi.registerCommand("private", {
-		description: "Permanently downgrade this session to the personal-only route",
+		description: "Downgrade this session to the personal-only route",
 		handler: async (_args, ctx) => {
 			await ctx.waitForIdle();
 			if (activeState.channel === "personal") {
@@ -327,7 +361,7 @@ export default function companyConsent(pi: ExtensionAPI): void {
 				return;
 			}
 			await applyState(ctx, personalState(activeState.originalTools), true);
-			notify(ctx, "Session permanently downgraded to PERSONAL.");
+			notify(ctx, "Session downgraded to PERSONAL.");
 		},
 	});
 

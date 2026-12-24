@@ -32,11 +32,11 @@ pi --company-research=local     # 再加当前目录内只读文件工具
 
 规则：
 
-- 未知、混合或私人历史永远保持个人通道。
+- 最新通道标记生效；参数不能升级未知或已有历史，但 `/company` 在存在对话时会先确认再升级。
 - 公司会话 resume 时重新确认；非交互 resume 需要显式 `--company`。
-- `/private` 永久降级为个人并恢复原始工具集。
+- `/private` 降级为个人并恢复原始工具集；`/company` 可再次升级。
 - `/model` 和 Ctrl+P 不能绕过当前通道。
-- footer 和会话名显示 `PERSONAL` / `COMPANY`。
+- footer 显示 `PERSONAL` / `COMPANY`，不改写用户会话名；遗留的纯标记名称会被清除。
 
 调研限制：
 
