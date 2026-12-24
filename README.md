@@ -35,7 +35,7 @@ Session state is stored in the Pi session file:
 - The latest channel marker wins; flags cannot upgrade unknown or existing history, but `/company` can after explicit confirmation when conversation exists.
 - Resuming a company session asks again; non-interactive resume needs `--company`.
 - `/private` downgrades a session to personal and restores its original tools; `/company` upgrades it again.
-- `/model` and Ctrl+P cannot bypass the active channel.
+- In a personal session `/model` and Ctrl+P cannot switch to `group/pi-company`; a company session may switch to `group/personal` and back without changing its channel.
 - The footer shows `PERSONAL` or `COMPANY`. User session names are left untouched; leftover marker-only names are cleared.
 
 Research restrictions:

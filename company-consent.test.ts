@@ -324,12 +324,33 @@ test("/company requires confirmation when the session already has conversation",
 	assert.equal((approved.appended.at(-1) as { data: { channel: string } }).data.channel, "company");
 });
 
-test("manual model changes are forced back to the active channel", async () => {
+test("personal sessions reject company model changes", async () => {
 	const h = harness();
 	await h.start();
 	h.setCurrentModel({ provider: "magpie", id: "group/pi-company" });
+	await h.handlers.get("model_select")?.({ model: h.ctx.model }, h.ctx);
+	assert.equal(h.selected.at(-1), "magpie/group/personal");
+	h.setCurrentModel({ provider: "magpie", id: "group/pi-company" });
 	await h.handlers.get("before_agent_start")?.({}, h.ctx);
 	assert.equal(h.selected.at(-1), "magpie/group/personal");
+});
+
+test("company sessions may temporarily use the personal route", async () => {
+	const h = harness({ flags: { company: true } });
+	await h.start();
+	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	const personal = { provider: "magpie", id: "group/personal" };
+	h.setCurrentModel(personal);
+	await h.handlers.get("model_select")?.({ model: personal }, h.ctx);
+	const selectedBefore = h.selected.length;
+	await h.handlers.get("before_agent_start")?.({}, h.ctx);
+	assert.equal(h.ctx.model.id, "group/personal");
+	assert.equal(h.selected.length, selectedBefore);
+	assert.equal(h.notifications.length, 0);
+	const company = { provider: "magpie", id: "group/pi-company" };
+	h.setCurrentModel(company);
+	await h.handlers.get("model_select")?.({ model: company }, h.ctx);
+	assert.equal(h.ctx.model.id, "group/pi-company");
 });
 
 test("ask-company sends only the question without history or tools", async () => {

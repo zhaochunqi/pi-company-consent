@@ -125,6 +125,13 @@ function modelIdFor(channel: Channel): string {
 	return channel === "company" ? COMPANY_MODEL_ID : PERSONAL_MODEL_ID;
 }
 
+/** A company session may fall back to the personal route; a personal session never selects the company route. */
+export function modelAllowedFor(channel: Channel, provider: string, id: string): boolean {
+	if (provider !== MAGPIE_PROVIDER) return false;
+	if (id === PERSONAL_MODEL_ID) return true;
+	return channel === "company" && id === COMPANY_MODEL_ID;
+}
+
 export default function companyConsent(pi: ExtensionAPI): void {
 	pi.registerFlag("personal", {
 		description: "Use the personal-only route without a consent prompt",
@@ -220,8 +227,7 @@ export default function companyConsent(pi: ExtensionAPI): void {
 	}
 
 	async function enforceModel(ctx: ExtensionContext): Promise<void> {
-		const expected = modelIdFor(activeState.channel);
-		if (ctx.model?.provider === MAGPIE_PROVIDER && ctx.model.id === expected) return;
+		if (ctx.model && modelAllowedFor(activeState.channel, ctx.model.provider, ctx.model.id)) return;
 		applying = true;
 		try {
 			await setChannelModel(ctx, activeState.channel);
@@ -292,9 +298,13 @@ export default function companyConsent(pi: ExtensionAPI): void {
 
 	pi.on("model_select", async (event, ctx) => {
 		if (applying) return;
-		const expected = modelIdFor(activeState.channel);
-		if (event.model.provider === MAGPIE_PROVIDER && event.model.id === expected) return;
-		notify(ctx, `This session is locked to ${modelIdFor(activeState.channel)}. Use /private to downgrade.`, "warning");
+		if (modelAllowedFor(activeState.channel, event.model.provider, event.model.id)) return;
+		notify(
+			ctx,
+			`This session is locked to ${modelIdFor(activeState.channel)}.` +
+				(activeState.channel === "company" ? " A COMPANY session only accepts group/pi-company or group/personal." : " Use /company to upgrade."),
+			"warning",
+		);
 		await enforceModel(ctx);
 	});
 
