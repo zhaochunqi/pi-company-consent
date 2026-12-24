@@ -1,0 +1,312 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import companyConsent, {
+	LOCAL_READ_TOOLS,
+	WEB_TOOLS,
+	hasConversation,
+	parseFlags,
+	pathIsWithinCwd,
+	researchToolAllowed,
+	restoreState,
+	sessionNameFor,
+} from "./index.ts";
+
+const ALL_TOOLS = [...WEB_TOOLS, ...LOCAL_READ_TOOLS, "bash", "codemode", "edit"];
+const DEFAULT_TOOLS = ["read", "bash", "codemode"];
+
+function stateEntry(channel: string, research?: string) {
+	return {
+		type: "custom",
+		customType: "company-consent-state",
+		data: { channel, research, originalTools: DEFAULT_TOOLS },
+	};
+}
+
+const DEFAULT_RESPONSE = {
+	stopReason: "stop",
+	content: [{ type: "text", text: "A clear answer." }],
+	provider: "magpie",
+	model: "api-local/local-deepseek-flash",
+	usage: { input: 12, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 17 },
+};
+
+function harness({
+	flags = {},
+	entries = [],
+	mode = "print",
+	reason = "startup",
+	choice,
+	confirmed = false,
+	response = DEFAULT_RESPONSE,
+}: {
+	flags?: Record<string, unknown>;
+	entries?: unknown[];
+	mode?: string;
+	reason?: string;
+	choice?: string;
+	confirmed?: boolean;
+	response?: unknown;
+} = {}) {
+	const handlers = new Map<string, Function>();
+	const commands = new Map<string, Function>();
+	const appended: unknown[] = [];
+	const selected: string[] = [];
+	const statuses: string[] = [];
+	const notifications: string[] = [];
+	const completeCalls: Array<{ model: unknown; context: unknown; options: unknown }> = [];
+	const sentMessages: Array<{ message: unknown; options: unknown }> = [];
+	const usageEntries: unknown[] = [];
+	let activeTools = [...DEFAULT_TOOLS];
+	let availableTools = [...ALL_TOOLS];
+	let currentModel = { provider: "magpie", id: "group/personal" };
+	let sessionName = "";
+	const pi = {
+		registerFlag() {},
+		getFlag(name: string) { return flags[name]; },
+		on(name: string, handler: Function) { handlers.set(name, handler); },
+		registerCommand(name: string, options: { handler: Function }) { commands.set(name, options.handler); },
+		appendEntry(customType: string, data: unknown) { appended.push({ customType, data }); },
+		appendUsage(record: unknown) { usageEntries.push(record); },
+		sendMessage(message: unknown, options: unknown) { sentMessages.push({ message, options }); },
+		getActiveTools() { return [...activeTools]; },
+		getAllTools() { return availableTools.map((name) => ({ name })); },
+		setActiveTools(names: string[]) { activeTools = [...names]; },
+		async setModel(model: { provider: string; id: string }) {
+			currentModel = model;
+			selected.push(`${model.provider}/${model.id}`);
+			return true;
+		},
+		setSessionName(name: string) { sessionName = name; },
+		getSessionName() { return sessionName; },
+	};
+	const ctx = {
+		mode,
+		hasUI: mode === "tui" || mode === "rpc",
+		cwd: "/tmp",
+		get model() { return currentModel; },
+		modelRegistry: {
+			find(provider: string, id: string) { return { provider, id }; },
+			async complete(model: unknown, context: unknown, options: unknown) {
+				completeCalls.push({ model, context, options });
+				return response;
+			},
+		},
+		sessionManager: { getEntries: () => entries },
+		ui: {
+			theme: { fg: (_color: string, text: string) => text },
+			notify(message: string) { notifications.push(message); },
+			setStatus(_key: string, text?: string) { if (text) statuses.push(text); },
+			async select() { return choice; },
+			async confirm() { return confirmed; },
+		},
+		async waitForIdle() {},
+	};
+	companyConsent(pi as never);
+	return {
+		handlers,
+		commands,
+		appended,
+		selected,
+		statuses,
+		notifications,
+		completeCalls,
+		sentMessages,
+		usageEntries,
+		ctx,
+		get activeTools() { return [...activeTools]; },
+		get sessionName() { return sessionName; },
+		setCurrentModel(model: { provider: string; id: string }) { currentModel = model; },
+		setAvailableTools(tools: string[]) { availableTools = [...tools]; },
+		async start() {
+			await handlers.get("session_start")?.({ reason }, ctx);
+		},
+	};
+}
+
+test("flag conflicts and invalid research modes fail personal", () => {
+	const conflict = parseFlags({ personal: true, company: true }, DEFAULT_TOOLS);
+	assert.equal(conflict.state.channel, "personal");
+	assert.match(conflict.error ?? "", /only one/);
+	const invalid = parseFlags({ companyResearch: "everything" }, DEFAULT_TOOLS);
+	assert.equal(invalid.state.channel, "personal");
+	assert.match(invalid.error ?? "", /web or local/);
+});
+
+test("a personal marker wins over all company markers", () => {
+	const restored = restoreState([stateEntry("company"), stateEntry("personal"), stateEntry("company")], DEFAULT_TOOLS);
+	assert.equal(restored?.channel, "personal");
+});
+
+test("unknown and mixed history is detectable", () => {
+	assert.equal(hasConversation([{ type: "model_change" }]), false);
+	assert.equal(hasConversation([{ type: "message" }]), true);
+	assert.equal(hasConversation([{ type: "custom_message" }]), true);
+});
+
+test("session names preserve the existing title without duplicate prefixes", () => {
+	assert.equal(sessionNameFor("company", "Research"), "[COMPANY] Research");
+	assert.equal(sessionNameFor("personal", "[COMPANY] Research"), "[PERSONAL] Research");
+});
+
+test("web research permits only the explicit web tools", () => {
+	assert.equal(researchToolAllowed("web", WEB_TOOLS[0], {}, "/tmp"), true);
+	assert.equal(researchToolAllowed("web", WEB_TOOLS[1], {}, "/tmp"), true);
+	assert.equal(researchToolAllowed("web", "read", { path: "/tmp/a" }, "/tmp"), false);
+	assert.equal(researchToolAllowed("web", "codemode", {}, "/tmp"), false);
+});
+
+test("local research confines reads to real paths below cwd", () => {
+	const root = mkdtempSync(join(tmpdir(), "company-consent-"));
+	const outside = mkdtempSync(join(tmpdir(), "company-consent-outside-"));
+	try {
+		mkdirSync(join(root, "docs"));
+		symlinkSync(outside, join(root, "outside-link"));
+		assert.equal(pathIsWithinCwd({ path: "docs" }, root), true);
+		assert.equal(pathIsWithinCwd({ path: outside }, root), false);
+		assert.equal(pathIsWithinCwd({ path: "outside-link" }, root), false);
+		assert.equal(pathIsWithinCwd({ paths: ["docs"] }, root), false);
+		assert.equal(researchToolAllowed("local", "read", { path: "docs" }, root), true);
+		assert.equal(researchToolAllowed("local", "bash", { command: "pwd" }, root), false);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+		rmSync(outside, { recursive: true, force: true });
+	}
+});
+
+test("non-interactive startup defaults to personal", async () => {
+	const h = harness();
+	await h.start();
+	assert.equal(h.selected.at(-1), "magpie/group/personal");
+	assert.deepEqual(h.activeTools, DEFAULT_TOOLS);
+	assert.equal((h.appended[0] as { data: { channel: string } }).data.channel, "personal");
+});
+
+test("an interactive company selection uses the company group", async () => {
+	const h = harness({ mode: "tui", choice: "COMPANY" });
+	await h.start();
+	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	assert.equal(h.sessionName, "[COMPANY]");
+});
+
+test("web research selects company and only web tools", async () => {
+	const h = harness({ flags: { "company-research": "web" } });
+	await h.start();
+	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	assert.deepEqual(h.activeTools, [...WEB_TOOLS]);
+});
+
+test("research tools can arrive after session start", async () => {
+	const h = harness({ flags: { "company-research": "web" } });
+	h.setAvailableTools(DEFAULT_TOOLS);
+	await h.start();
+	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	h.setAvailableTools(ALL_TOOLS);
+	await h.handlers.get("before_agent_start")?.({}, h.ctx);
+	assert.deepEqual(h.activeTools, [...WEB_TOOLS]);
+});
+
+test("missing research tools downgrade before the first agent request", async () => {
+	const h = harness({ flags: { "company-research": "web" } });
+	h.setAvailableTools(DEFAULT_TOOLS);
+	await h.start();
+	await h.handlers.get("before_agent_start")?.({}, h.ctx);
+	assert.equal(h.selected.at(-1), "magpie/group/personal");
+	assert.equal((h.appended.at(-1) as { data: { channel: string } }).data.channel, "personal");
+});
+
+test("local research selects read-only local and web tools", async () => {
+	const h = harness({ flags: { "company-research": "local" } });
+	await h.start();
+	assert.deepEqual(h.activeTools, [...WEB_TOOLS, ...LOCAL_READ_TOOLS]);
+	const toolCall = h.handlers.get("tool_call");
+	assert.equal(toolCall?.({ toolName: "read", input: { path: "/tmp" } }, h.ctx), undefined);
+	assert.equal(toolCall?.({ toolName: "codemode", input: {} }, h.ctx)?.block, true);
+	assert.equal(toolCall?.({ toolName: "read", input: { path: "/etc" } }, h.ctx)?.block, true);
+});
+
+test("company flags cannot authorize unknown or personal history", async () => {
+	for (const entries of [[{ type: "message" }], [stateEntry("personal")]]) {
+		const h = harness({ flags: { company: true }, entries });
+		await h.start();
+		assert.equal(h.selected.at(-1), "magpie/group/personal");
+	}
+});
+
+test("company history downgrades without fresh non-interactive authorization", async () => {
+	const h = harness({ entries: [stateEntry("company")], reason: "resume" });
+	await h.start();
+	assert.equal(h.selected.at(-1), "magpie/group/personal");
+	assert.equal((h.appended.at(-1) as { data: { channel: string } }).data.channel, "personal");
+});
+
+test("company history survives reload without another prompt", async () => {
+	const h = harness({ entries: [stateEntry("company")], reason: "reload" });
+	await h.start();
+	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	assert.equal(h.appended.length, 0);
+});
+
+test("explicit company authorization resumes company history", async () => {
+	const h = harness({ entries: [stateEntry("company")], flags: { company: true }, reason: "resume" });
+	await h.start();
+	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+});
+
+test("private permanently downgrades and restores original tools", async () => {
+	const h = harness({ flags: { "company-research": "web" } });
+	await h.start();
+	await h.commands.get("private")?.("", h.ctx);
+	assert.equal(h.selected.at(-1), "magpie/group/personal");
+	assert.deepEqual(h.activeTools, DEFAULT_TOOLS);
+	assert.equal((h.appended.at(-1) as { data: { channel: string } }).data.channel, "personal");
+});
+
+test("manual model changes are forced back to the active channel", async () => {
+	const h = harness();
+	await h.start();
+	h.setCurrentModel({ provider: "magpie", id: "group/pi-company" });
+	await h.handlers.get("before_agent_start")?.({}, h.ctx);
+	assert.equal(h.selected.at(-1), "magpie/group/personal");
+});
+
+test("ask-company sends only the question without history or tools", async () => {
+	const h = harness({
+		entries: [stateEntry("personal"), { type: "message", private: "do not send" }],
+	});
+	await h.start();
+	await h.commands.get("ask-company")?.("Explain Rust lifetimes", h.ctx);
+	assert.equal(h.completeCalls.length, 1);
+	const call = h.completeCalls[0];
+	assert.deepEqual(call.model, { provider: "magpie", id: "group/pi-company" });
+	const context = call.context as { systemPrompt: string; messages: Array<{ content: Array<{ text: string }> }> };
+	assert.equal(context.messages.length, 1);
+	assert.equal(context.messages[0].content[0].text, "Explain Rust lifetimes");
+	assert.equal("tools" in context, false);
+	assert.equal(JSON.stringify(context).includes("do not send"), false);
+	assert.equal((call.options as { cacheRetention: string }).cacheRetention, "none");
+	assert.equal(h.selected.at(-1), "magpie/group/personal");
+	assert.equal(h.sentMessages.length, 1);
+	const sent = h.sentMessages[0];
+	assert.equal((sent.message as { customType: string }).customType, "ask-company");
+	assert.match((sent.message as { content: string }).content, /A clear answer/);
+	assert.deepEqual(sent.options, { triggerTurn: false });
+	assert.equal((h.usageEntries[0] as { kind: string }).kind, "ask-company");
+});
+
+test("ask-company requires a question and reports provider errors", async () => {
+	const h = harness();
+	await h.start();
+	await h.commands.get("ask-company")?.("   ", h.ctx);
+	assert.equal(h.completeCalls.length, 0);
+	const failed = harness({
+		mode: "rpc",
+		response: { stopReason: "error", errorMessage: "quota exhausted", content: [] },
+	});
+	await failed.start();
+	await failed.commands.get("ask-company")?.("Explain something", failed.ctx);
+	assert.equal(failed.sentMessages.length, 0);
+	assert.match(failed.notifications.at(-1) ?? "", /quota exhausted/);
+});

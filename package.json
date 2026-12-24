@@ -1,0 +1,39 @@
+{
+  "name": "pi-company-consent",
+  "version": "0.1.0",
+  "description": "Pi extension: explicit company-model consent, restricted research tools, and one-shot company questions",
+  "keywords": ["pi-package", "pi", "pi-extension", "extension", "magpie", "privacy", "company-model"],
+  "license": "MIT",
+  "author": "zhaochunqi <git@zhaochunqi.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhaochunqi/pi-company-consent.git"
+  },
+  "homepage": "https://github.com/zhaochunqi/pi-company-consent#readme",
+  "bugs": {
+    "url": "https://github.com/zhaochunqi/pi-company-consent/issues"
+  },
+  "type": "module",
+  "pi": {
+    "extensions": ["./index.ts"]
+  },
+  "scripts": {
+    "test": "node --test company-consent.test.ts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "index.ts",
+    "company-consent.test.ts",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
