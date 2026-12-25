@@ -58,6 +58,8 @@ function harness({
 	const commands = new Map<string, Function>();
 	const appended: unknown[] = [];
 	const selected: string[] = [];
+	const selectCalls: string[] = [];
+	const confirmCalls: string[] = [];
 	const statuses: string[] = [];
 	const notifications: string[] = [];
 	const completeCalls: Array<{ model: unknown; context: unknown; options: unknown }> = [];
@@ -106,8 +108,8 @@ function harness({
 			theme: { fg: (_color: string, text: string) => text },
 			notify(message: string) { notifications.push(message); },
 			setStatus(_key: string, text?: string) { if (text) statuses.push(text); },
-			async select() { return choice; },
-			async confirm() { return confirmed; },
+			async select(title: string) { selectCalls.push(title); return choice; },
+			async confirm(title: string) { confirmCalls.push(title); return confirmed; },
 		},
 		async waitForIdle() {},
 	};
@@ -117,6 +119,8 @@ function harness({
 		commands,
 		appended,
 		selected,
+		selectCalls,
+		confirmCalls,
 		statuses,
 		notifications,
 		completeCalls,
@@ -256,8 +260,34 @@ test("company flags cannot authorize unknown or personal history", async () => {
 	}
 });
 
-test("company history downgrades without fresh non-interactive authorization", async () => {
-	const h = harness({ entries: [stateEntry("company")], reason: "resume" });
+test("company history keeps its marker on resume in every mode without asking again", async () => {
+	for (const [mode, reason] of [
+		["print", "resume"],
+		["tui", "resume"],
+		["tui", "fork"],
+		["tui", "startup"],
+		["print", "startup"],
+	] as const) {
+		const h = harness({ mode, reason, entries: [stateEntry("company")] });
+		await h.start();
+		assert.equal(h.selected.at(-1), "magpie/group/pi-company", `${mode}/${reason}`);
+		assert.equal(h.appended.length, 0, `${mode}/${reason}`);
+		assert.deepEqual(h.confirmCalls, [], `${mode}/${reason}`);
+		assert.deepEqual(h.selectCalls, [], `${mode}/${reason}`);
+	}
+});
+
+test("company research marker survives resume with its restricted tools", async () => {
+	const h = harness({ mode: "tui", reason: "resume", entries: [stateEntry("company", "web")] });
+	await h.start();
+	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	assert.deepEqual(h.activeTools, [...WEB_TOOLS]);
+	assert.equal(h.appended.length, 0);
+	assert.deepEqual(h.confirmCalls, []);
+});
+
+test("an explicit personal flag overrides a company marker on resume", async () => {
+	const h = harness({ entries: [stateEntry("company")], flags: { personal: true }, reason: "resume" });
 	await h.start();
 	assert.equal(h.selected.at(-1), "magpie/group/personal");
 	assert.equal((h.appended.at(-1) as { data: { channel: string } }).data.channel, "personal");

@@ -260,20 +260,10 @@ export default function companyConsent(pi: ExtensionAPI): void {
 				notify(ctx, "This session is personal. Use /company to upgrade it explicitly.", "warning");
 			}
 		} else if (restored?.channel === "company") {
-			if (flags.explicit) {
-				next = flags.state;
-			} else if (event.reason === "reload") {
-				next = restored;
-				persist = false;
-			} else if (ctx.mode !== "tui") {
-				next = personalState(restored.originalTools);
-			} else {
-				const approved = await ctx.ui.confirm(
-					"Resume COMPANY session?",
-					"Previous conversation and future tool output may be sent to the company provider.",
-				);
-				next = approved ? restored : personalState(restored.originalTools);
-			}
+			// The session file already records the consent, so resume, reload, fork and
+			// non-interactive continuation keep the marker without asking again.
+			next = flags.explicit ? flags.state : restored;
+			persist = next.channel !== restored.channel || next.research !== restored.research;
 		} else if (oldConversation) {
 			if (flags.explicit && flags.state.channel === "company") {
 				next = personalState(initialTools);
