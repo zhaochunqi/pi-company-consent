@@ -7,7 +7,7 @@ const STATUS_KEY = "company-consent";
 const ASK_STATUS_KEY = "company-consent-ask";
 const MAGPIE_PROVIDER = "magpie";
 const PERSONAL_MODEL_ID = "group/personal";
-const COMPANY_MODEL_ID = "group/pi-company";
+const COMPANY_MODEL_ID = "group/company-first";
 const ASK_TIMEOUT_MS = 180_000;
 
 export const WEB_TOOLS = [
@@ -292,7 +292,7 @@ export default function companyConsent(pi: ExtensionAPI): void {
 		notify(
 			ctx,
 			`This session is locked to ${modelIdFor(activeState.channel)}.` +
-				(activeState.channel === "company" ? " A COMPANY session only accepts group/pi-company or group/personal." : " Use /company to upgrade."),
+				(activeState.channel === "company" ? " A COMPANY session only accepts group/company-first or group/personal." : " Use /company to upgrade."),
 			"warning",
 		);
 		await enforceModel(ctx);

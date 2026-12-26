@@ -203,7 +203,7 @@ test("non-interactive startup defaults to personal", async () => {
 test("an interactive company selection uses the company group without renaming the session", async () => {
 	const h = harness({ mode: "tui", choice: "COMPANY", name: "Research" });
 	await h.start();
-	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	assert.equal(h.selected.at(-1), "magpie/group/company-first");
 	assert.equal(h.sessionName, "Research");
 });
 
@@ -219,7 +219,7 @@ test("leftover marker-only session names are cleared on start", async () => {
 test("web research selects company and only web tools", async () => {
 	const h = harness({ flags: { "company-research": "web" } });
 	await h.start();
-	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	assert.equal(h.selected.at(-1), "magpie/group/company-first");
 	assert.deepEqual(h.activeTools, [...WEB_TOOLS]);
 });
 
@@ -227,7 +227,7 @@ test("research tools can arrive after session start", async () => {
 	const h = harness({ flags: { "company-research": "web" } });
 	h.setAvailableTools(DEFAULT_TOOLS);
 	await h.start();
-	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	assert.equal(h.selected.at(-1), "magpie/group/company-first");
 	h.setAvailableTools(ALL_TOOLS);
 	await h.handlers.get("before_agent_start")?.({}, h.ctx);
 	assert.deepEqual(h.activeTools, [...WEB_TOOLS]);
@@ -270,7 +270,7 @@ test("company history keeps its marker on resume in every mode without asking ag
 	] as const) {
 		const h = harness({ mode, reason, entries: [stateEntry("company")] });
 		await h.start();
-		assert.equal(h.selected.at(-1), "magpie/group/pi-company", `${mode}/${reason}`);
+		assert.equal(h.selected.at(-1), "magpie/group/company-first", `${mode}/${reason}`);
 		assert.equal(h.appended.length, 0, `${mode}/${reason}`);
 		assert.deepEqual(h.confirmCalls, [], `${mode}/${reason}`);
 		assert.deepEqual(h.selectCalls, [], `${mode}/${reason}`);
@@ -280,7 +280,7 @@ test("company history keeps its marker on resume in every mode without asking ag
 test("company research marker survives resume with its restricted tools", async () => {
 	const h = harness({ mode: "tui", reason: "resume", entries: [stateEntry("company", "web")] });
 	await h.start();
-	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	assert.equal(h.selected.at(-1), "magpie/group/company-first");
 	assert.deepEqual(h.activeTools, [...WEB_TOOLS]);
 	assert.equal(h.appended.length, 0);
 	assert.deepEqual(h.confirmCalls, []);
@@ -296,14 +296,14 @@ test("an explicit personal flag overrides a company marker on resume", async () 
 test("company history survives reload without another prompt", async () => {
 	const h = harness({ entries: [stateEntry("company")], reason: "reload" });
 	await h.start();
-	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	assert.equal(h.selected.at(-1), "magpie/group/company-first");
 	assert.equal(h.appended.length, 0);
 });
 
 test("explicit company authorization resumes company history", async () => {
 	const h = harness({ entries: [stateEntry("company")], flags: { company: true }, reason: "resume" });
 	await h.start();
-	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	assert.equal(h.selected.at(-1), "magpie/group/company-first");
 });
 
 test("private downgrades and restores original tools", async () => {
@@ -318,7 +318,7 @@ test("private downgrades and restores original tools", async () => {
 test("existing history without a marker asks in interactive mode instead of forcing personal", async () => {
 	const company = harness({ mode: "tui", choice: "COMPANY", entries: [{ type: "message" }] });
 	await company.start();
-	assert.equal(company.selected.at(-1), "magpie/group/pi-company");
+	assert.equal(company.selected.at(-1), "magpie/group/company-first");
 	assert.equal((company.appended.at(-1) as { data: { channel: string } }).data.channel, "company");
 	const personal = harness({ mode: "tui", entries: [{ type: "message" }] });
 	await personal.start();
@@ -326,7 +326,7 @@ test("existing history without a marker asks in interactive mode instead of forc
 });
 
 test("an unavailable company model does not persist a personal marker", async () => {
-	const h = harness({ mode: "tui", choice: "COMPANY", missingModels: ["group/pi-company"] });
+	const h = harness({ mode: "tui", choice: "COMPANY", missingModels: ["group/company-first"] });
 	await h.start();
 	assert.equal(h.selected.at(-1), "magpie/group/personal");
 	assert.equal(h.appended.length, 0);
@@ -336,7 +336,7 @@ test("/company upgrades an empty personal session without confirmation", async (
 	const h = harness();
 	await h.start();
 	await h.commands.get("company")?.("", h.ctx);
-	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	assert.equal(h.selected.at(-1), "magpie/group/company-first");
 	assert.equal((h.appended.at(-1) as { data: { channel: string } }).data.channel, "company");
 });
 
@@ -350,17 +350,17 @@ test("/company requires confirmation when the session already has conversation",
 	const approved = harness({ mode: "tui", entries: [{ type: "message" }, stateEntry("personal")], confirmed: true });
 	await approved.start();
 	await approved.commands.get("company")?.("", approved.ctx);
-	assert.equal(approved.selected.at(-1), "magpie/group/pi-company");
+	assert.equal(approved.selected.at(-1), "magpie/group/company-first");
 	assert.equal((approved.appended.at(-1) as { data: { channel: string } }).data.channel, "company");
 });
 
 test("personal sessions reject company model changes", async () => {
 	const h = harness();
 	await h.start();
-	h.setCurrentModel({ provider: "magpie", id: "group/pi-company" });
+	h.setCurrentModel({ provider: "magpie", id: "group/company-first" });
 	await h.handlers.get("model_select")?.({ model: h.ctx.model }, h.ctx);
 	assert.equal(h.selected.at(-1), "magpie/group/personal");
-	h.setCurrentModel({ provider: "magpie", id: "group/pi-company" });
+	h.setCurrentModel({ provider: "magpie", id: "group/company-first" });
 	await h.handlers.get("before_agent_start")?.({}, h.ctx);
 	assert.equal(h.selected.at(-1), "magpie/group/personal");
 });
@@ -368,7 +368,7 @@ test("personal sessions reject company model changes", async () => {
 test("company sessions may temporarily use the personal route", async () => {
 	const h = harness({ flags: { company: true } });
 	await h.start();
-	assert.equal(h.selected.at(-1), "magpie/group/pi-company");
+	assert.equal(h.selected.at(-1), "magpie/group/company-first");
 	const personal = { provider: "magpie", id: "group/personal" };
 	h.setCurrentModel(personal);
 	await h.handlers.get("model_select")?.({ model: personal }, h.ctx);
@@ -377,10 +377,10 @@ test("company sessions may temporarily use the personal route", async () => {
 	assert.equal(h.ctx.model.id, "group/personal");
 	assert.equal(h.selected.length, selectedBefore);
 	assert.equal(h.notifications.length, 0);
-	const company = { provider: "magpie", id: "group/pi-company" };
+	const company = { provider: "magpie", id: "group/company-first" };
 	h.setCurrentModel(company);
 	await h.handlers.get("model_select")?.({ model: company }, h.ctx);
-	assert.equal(h.ctx.model.id, "group/pi-company");
+	assert.equal(h.ctx.model.id, "group/company-first");
 });
 
 test("ask-company sends only the question without history or tools", async () => {
@@ -391,7 +391,7 @@ test("ask-company sends only the question without history or tools", async () =>
 	await h.commands.get("ask-company")?.("Explain Rust lifetimes", h.ctx);
 	assert.equal(h.completeCalls.length, 1);
 	const call = h.completeCalls[0];
-	assert.deepEqual(call.model, { provider: "magpie", id: "group/pi-company" });
+	assert.deepEqual(call.model, { provider: "magpie", id: "group/company-first" });
 	const context = call.context as { systemPrompt: string; messages: Array<{ content: Array<{ text: string }> }> };
 	assert.equal(context.messages.length, 1);
 	assert.equal(context.messages[0].content[0].text, "Explain Rust lifetimes");

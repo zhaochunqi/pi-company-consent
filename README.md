@@ -11,10 +11,10 @@ pi install git:github.com/zhaochunqi/pi-company-consent
 Requires two Magpie routing groups:
 
 - `group/personal`: personal providers only.
-- `group/pi-company`: company model first, personal fallback. Recommended:
+- `group/company-first`: company model first, personal fallback. Recommended:
 
 ```bash
-magpie group add pi-company \
+magpie group add company-first \
   models=api-local/local-deepseek-flash,group/personal \
   routing=order
 magpie pi group/personal
@@ -35,7 +35,7 @@ Session state is stored in the Pi session file:
 - The latest channel marker wins; flags cannot upgrade unknown or existing history, but `/company` can after explicit confirmation when conversation exists.
 - Resume, reload, fork and non-interactive continuation reuse the recorded channel marker without asking again; an explicit `--personal` flag still overrides it. Existing history with no marker asks once in the TUI and otherwise defaults to PERSONAL.
 - `/private` downgrades a session to personal and restores its original tools; `/company` upgrades it again.
-- In a personal session `/model` and Ctrl+P cannot switch to `group/pi-company`; a company session may switch to `group/personal` and back without changing its channel.
+- In a personal session `/model` and Ctrl+P cannot switch to `group/company-first`; a company session may switch to `group/personal` and back without changing its channel.
 - The footer shows `PERSONAL` or `COMPANY`. User session names are left untouched; leftover marker-only names are cleared.
 
 Research restrictions:
@@ -52,7 +52,7 @@ Inside any session:
 /ask-company Explain Rust lifetimes
 ```
 
-This calls `group/pi-company` once with only the typed question. It sends no session history, startup context, working directory, skills, or tools. The answer is stored as a local custom message in the current session, does not trigger another turn, and does not change the session channel. Provider usage is recorded as `ask-company`. If the company model is unavailable, the routing group's personal fallback still applies.
+This calls `group/company-first` once with only the typed question. It sends no session history, startup context, working directory, skills, or tools. The answer is stored as a local custom message in the current session, does not trigger another turn, and does not change the session channel. Provider usage is recorded as `ask-company`. If the company model is unavailable, the routing group's personal fallback still applies.
 
 The extension cannot inspect the question text for private data; pasting private content authorizes sending it.
 
