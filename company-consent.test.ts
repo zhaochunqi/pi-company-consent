@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import companyConsent, {
@@ -45,6 +45,7 @@ function harness({
 	name = "",
 	missingModels = [],
 	config,
+	sessionFile,
 }: {
 	flags?: Record<string, unknown>;
 	entries?: unknown[];
@@ -56,6 +57,7 @@ function harness({
 	name?: string;
 	missingModels?: string[];
 	config?: Record<string, unknown>;
+	sessionFile?: string;
 } = {}) {
 	const handlers = new Map<string, Function>();
 	const commands = new Map<string, Function>();
@@ -106,7 +108,7 @@ function harness({
 				return response;
 			},
 		},
-		sessionManager: { getEntries: () => entries },
+		sessionManager: { getEntries: () => entries, getSessionFile: () => sessionFile },
 		ui: {
 			theme: { fg: (_color: string, text: string) => text },
 			notify(message: string) { notifications.push(message); },
@@ -486,4 +488,31 @@ test("custom personal and company models are used for channel defaults", async (
 	assert.equal(h.selected.at(-1), "magpie/group/private");
 	await h.commands.get("company")?.("", h.ctx);
 	assert.equal(h.selected.at(-1), "magpie/group/work");
+});
+
+test("the session channel is published next to the session file", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "company-consent-channel-"));
+	try {
+		const sessionFile = join(dir, "session.jsonl");
+		const channelFile = `${sessionFile}.channel`;
+		const h = harness({ mode: "tui", confirmed: true, sessionFile });
+		await h.start();
+		assert.equal(readFileSync(channelFile, "utf8").trim(), "personal");
+		await h.commands.get("company")?.("", h.ctx);
+		assert.equal(readFileSync(channelFile, "utf8").trim(), "company");
+		await h.commands.get("private")?.("", h.ctx);
+		assert.equal(readFileSync(channelFile, "utf8").trim(), "personal");
+		const company = { provider: "magpie", id: "group/company-first" };
+		h.setCurrentModel(company);
+		await h.handlers.get("model_select")?.({ model: company }, h.ctx);
+		assert.equal(readFileSync(channelFile, "utf8").trim(), "company");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("no session file means no channel file is written", async () => {
+	const h = harness();
+	await h.start();
+	assert.equal(h.selected.at(-1), "magpie/group/personal");
 });

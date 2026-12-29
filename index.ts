@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -206,6 +206,17 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 		}
 	}
 
+	function publishChannel(ctx: ExtensionContext): void {
+		const file = ctx.sessionManager.getSessionFile?.();
+		if (!file) return;
+		try {
+			writeFileSync(`${file}.channel`, `${activeState.channel}\n`);
+		} catch {
+			// The channel file is a convenience for other tools; failing to write it
+			// must never break consent handling.
+		}
+	}
+
 	async function setChannelModel(ctx: ExtensionContext, channel: Channel): Promise<boolean> {
 		const id = modelIdFor(config, channel);
 		const model = ctx.modelRegistry.find(config.provider, id);
@@ -235,6 +246,7 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 			pi.setActiveTools(next.originalTools);
 			activeState = next;
 			render(ctx);
+			publishChannel(ctx);
 			if (persist) {
 				pi.appendEntry(STATE_ENTRY, {
 					channel: next.channel,
@@ -335,6 +347,7 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 		}
 		activeState = companyState(activeState.originalTools);
 		render(ctx);
+		publishChannel(ctx);
 		pi.appendEntry(STATE_ENTRY, { channel: "company", originalTools: activeState.originalTools });
 		notify(ctx, `Session upgraded to COMPANY for ${provider}/${id}.`);
 	});
