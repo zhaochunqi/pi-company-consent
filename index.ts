@@ -218,19 +218,21 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 		return ok;
 	}
 
-	async function applyState(ctx: ExtensionContext, requested: ChannelState, persist: boolean): Promise<boolean> {
+	async function applyState(ctx: ExtensionContext, requested: ChannelState, persist: boolean, keepModel = false): Promise<boolean> {
 		applying = true;
 		try {
 			let next = companyState(requested.originalTools);
 			if (requested.channel === "personal") next = personalState(requested.originalTools);
 			let applied = true;
-			if (next.channel === "company" && !(await setChannelModel(ctx, "company"))) {
-				next = personalState(requested.originalTools);
-				applied = false;
-				persist = false;
-			}
-			if (next.channel === "personal") {
-				await setChannelModel(ctx, "personal");
+			if (!keepModel) {
+				if (next.channel === "company" && !(await setChannelModel(ctx, "company"))) {
+					next = personalState(requested.originalTools);
+					applied = false;
+					persist = false;
+				}
+				if (next.channel === "personal") {
+					await setChannelModel(ctx, "personal");
+				}
 			}
 			pi.setActiveTools(next.originalTools);
 			activeState = next;
@@ -273,6 +275,7 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 
 		let next: ChannelState;
 		let persist = true;
+		let keepModel = false;
 		const oldConversation = hasConversation(entries);
 		if (restored?.channel === "personal") {
 			next = restored;
@@ -297,13 +300,26 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 			}
 		} else if (flags.explicit) {
 			next = flags.state;
-		} else if (ctx.mode !== "tui" || event.reason === "reload") {
-			next = personalState(initialTools);
 		} else {
-			const choice = await ctx.ui.select("Data channel for this new session", ["PERSONAL (default)", "COMPANY"]);
-			next = choice === "COMPANY" ? companyState(initialTools) : personalState(initialTools);
+			// A new session without flags follows the model already selected (for
+			// example a worker launched with `pi --model ...`): a company-matching
+			// model makes the session COMPANY, anything else PERSONAL, and the model
+			// is kept instead of being replaced by the channel default.
+			const current = ctx.model;
+			const currentIsCompany = Boolean(current && isCompanyModel(config, current.provider, current.id));
+			if (currentIsCompany) {
+				next = companyState(initialTools);
+				keepModel = true;
+			} else if (ctx.mode !== "tui" || event.reason === "reload") {
+				next = personalState(initialTools);
+				keepModel = Boolean(current);
+			} else {
+				const choice = await ctx.ui.select("Data channel for this new session", ["PERSONAL (default)", "COMPANY"]);
+				next = choice === "COMPANY" ? companyState(initialTools) : personalState(initialTools);
+				keepModel = choice !== "COMPANY" && Boolean(current);
+			}
 		}
-		await applyState(ctx, next, persist);
+		await applyState(ctx, next, persist, keepModel);
 		if (isMarkerOnlyName(pi.getSessionName())) pi.setSessionName("");
 	});
 

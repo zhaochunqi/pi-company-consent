@@ -43,7 +43,7 @@ magpie pi group/personal
 
 ```bash
 pi                              # 交互式新会话先询问，默认 PERSONAL
-pi --personal                   # 不询问，纯个人通道（rex-dispatch 默认）
+pi --personal                   # 不询问，纯个人通道
 pi --company                    # 公司优先，个人兜底
 ```
 
@@ -56,6 +56,7 @@ pi --company                    # 公司优先，个人兜底
   - 公司通道可选任意模型（公司或个人），不改变通道；
   - 个人通道可直接选任意非公司模型；
   - 个人通道选到公司模型（按 `companyMatch`）时询问一次；确认后保留所选模型并把会话标记为 COMPANY，拒绝则退回个人默认模型。非交互会话无法确认，会直接退回。
+  - 新会话启动时如果已经带了模型（例如调度器传入的 `pi --model …`），就按这个模型判定：匹配公司侧则 COMPANY，否则 PERSONAL，并保留该模型而不是换成通道默认模型。
 - footer 显示 `PERSONAL` / `COMPANY`，不改写用户会话名；遗留的纯标记名称会被清除。
 
 ## 单次公司提问

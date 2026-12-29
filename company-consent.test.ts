@@ -45,6 +45,7 @@ function harness({
 	name = "",
 	missingModels = [],
 	config,
+	model = { provider: "magpie", id: "group/personal" },
 }: {
 	flags?: Record<string, unknown>;
 	entries?: unknown[];
@@ -56,6 +57,7 @@ function harness({
 	name?: string;
 	missingModels?: string[];
 	config?: Record<string, unknown>;
+	model?: { provider: string; id: string };
 } = {}) {
 	const handlers = new Map<string, Function>();
 	const commands = new Map<string, Function>();
@@ -70,7 +72,7 @@ function harness({
 	const usageEntries: unknown[] = [];
 	let activeTools = [...DEFAULT_TOOLS];
 	let availableTools = [...DEFAULT_TOOLS];
-	let currentModel = { provider: "magpie", id: "group/personal" };
+	let currentModel = model;
 	let sessionName = name;
 	const pi = {
 		registerFlag() {},
@@ -169,12 +171,42 @@ test("only marker-only names are treated as leftover channel names", () => {
 	assert.equal(isMarkerOnlyName(""), false);
 });
 
-test("non-interactive startup defaults to personal", async () => {
+test("non-interactive startup defaults to personal and keeps the session model", async () => {
 	const h = harness();
 	await h.start();
-	assert.equal(h.selected.at(-1), "magpie/group/personal");
+	assert.equal(h.ctx.model.id, "group/personal");
+	assert.equal(h.selected.length, 0);
 	assert.deepEqual(h.activeTools, DEFAULT_TOOLS);
 	assert.equal((h.appended[0] as { data: { channel: string } }).data.channel, "personal");
+});
+
+test("a new session started on a company model becomes COMPANY and keeps that model", async () => {
+	const h = harness({
+		model: { provider: "magpie", id: "api-local/local-qwen4-35b-a3b" },
+		config: { companyMatch: ["api-local/*", "group/company-first"] },
+	});
+	await h.start();
+	assert.equal(h.ctx.model.id, "api-local/local-qwen4-35b-a3b");
+	assert.equal(h.selected.length, 0);
+	assert.equal((h.appended[0] as { data: { channel: string } }).data.channel, "company");
+	await h.handlers.get("before_agent_start")?.({}, h.ctx);
+	assert.equal(h.ctx.model.id, "api-local/local-qwen4-35b-a3b");
+});
+
+test("a new session started on a personal model keeps that model", async () => {
+	const h = harness({ model: { provider: "magpie", id: "group/daily" } });
+	await h.start();
+	assert.equal(h.ctx.model.id, "group/daily");
+	assert.equal(h.selected.length, 0);
+	assert.equal((h.appended[0] as { data: { channel: string } }).data.channel, "personal");
+});
+
+test("an interactive new session started on a company model does not ask again", async () => {
+	const h = harness({ mode: "tui", model: { provider: "magpie", id: "group/company-first" } });
+	await h.start();
+	assert.deepEqual(h.selectCalls, []);
+	assert.equal(h.ctx.model.id, "group/company-first");
+	assert.equal((h.appended[0] as { data: { channel: string } }).data.channel, "company");
 });
 
 test("an interactive company selection uses the company group without renaming the session", async () => {
@@ -310,7 +342,7 @@ test("an approved company-model pick keeps the picked model and upgrades the mar
 	await h.handlers.get("model_select")?.({ model: qwen }, h.ctx);
 	assert.equal(h.confirmCalls.length, 1);
 	assert.equal(h.ctx.model.id, "api-local/local-qwen4-35b-a3b");
-	assert.equal(h.selected.at(-1), "magpie/group/personal");
+	assert.equal(h.selected.length, 0);
 	assert.equal((h.appended.at(-1) as { data: { channel: string } }).data.channel, "company");
 	assert.match(h.statuses.at(-1) ?? "", /COMPANY/);
 	await h.handlers.get("before_agent_start")?.({}, h.ctx);
@@ -481,9 +513,10 @@ test("config path and file loading fall back to defaults", () => {
 test("custom personal and company models are used for channel defaults", async () => {
 	const h = harness({
 		config: { personalModel: "group/private", companyModel: "group/work" },
+		model: { provider: "magpie", id: "group/private" },
 	});
 	await h.start();
-	assert.equal(h.selected.at(-1), "magpie/group/private");
+	assert.equal(h.ctx.model.id, "group/private");
 	await h.commands.get("company")?.("", h.ctx);
 	assert.equal(h.selected.at(-1), "magpie/group/work");
 });

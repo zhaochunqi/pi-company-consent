@@ -43,7 +43,7 @@ All values above other than `companyMatch`'s expanded list are the built-in defa
 
 ```bash
 pi                              # TUI new session asks first; PERSONAL is the default
-pi --personal                   # no prompt, personal only (used by rex-dispatch)
+pi --personal                   # no prompt, personal only
 pi --company                    # company-first, personal fallback
 ```
 
@@ -56,6 +56,7 @@ Session state is stored in the Pi session file:
   - a COMPANY session may pick any model (company or personal) without changing the channel;
   - a PERSONAL session may pick any non-company model directly;
   - a PERSONAL session picking a company model (per `companyMatch`) asks once; approving keeps the picked model and records the session as COMPANY, declining reverts to the personal default. Non-interactive sessions cannot confirm and revert instead.
+  - a new session that already has a model selected (for example `pi --model …` from a dispatcher) follows that model: a company-matching model makes it COMPANY, anything else PERSONAL, and the model is kept instead of being replaced by the channel default.
 - The footer shows `PERSONAL` or `COMPANY`. User session names are left untouched; leftover marker-only names are cleared.
 
 ## One-shot company questions
