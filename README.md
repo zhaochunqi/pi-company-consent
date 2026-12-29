@@ -57,7 +57,6 @@ Session state is stored in the Pi session file:
   - a PERSONAL session may pick any non-company model directly;
   - a PERSONAL session picking a company model (per `companyMatch`) asks once; approving keeps the picked model and records the session as COMPANY, declining reverts to the personal default. Non-interactive sessions cannot confirm and revert instead.
 - The footer shows `PERSONAL` or `COMPANY`. User session names are left untouched; leftover marker-only names are cleared.
-- The current channel is also published next to the session file as `<session-file>.channel` (`personal` or `company`), updated on start and on every change, so other tools can read it without parsing the session file.
 
 ## One-shot company questions
 
