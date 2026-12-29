@@ -1,11 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import companyConsent, {
-	LOCAL_READ_TOOLS,
-	WEB_TOOLS,
 	configPath,
 	globMatches,
 	hasConversation,
@@ -14,20 +12,17 @@ import companyConsent, {
 	modelPermitted,
 	normalizeConfig,
 	parseFlags,
-	pathIsWithinCwd,
-	researchToolAllowed,
 	isMarkerOnlyName,
 	restoreState,
 } from "./index.ts";
 
-const ALL_TOOLS = [...WEB_TOOLS, ...LOCAL_READ_TOOLS, "bash", "codemode", "edit"];
 const DEFAULT_TOOLS = ["read", "bash", "codemode"];
 
-function stateEntry(channel: string, research?: string) {
+function stateEntry(channel: string) {
 	return {
 		type: "custom",
 		customType: "company-consent-state",
-		data: { channel, research, originalTools: DEFAULT_TOOLS },
+		data: { channel, originalTools: DEFAULT_TOOLS },
 	};
 }
 
@@ -74,7 +69,7 @@ function harness({
 	const sentMessages: Array<{ message: unknown; options: unknown }> = [];
 	const usageEntries: unknown[] = [];
 	let activeTools = [...DEFAULT_TOOLS];
-	let availableTools = [...ALL_TOOLS];
+	let availableTools = [...DEFAULT_TOOLS];
 	let currentModel = { provider: "magpie", id: "group/personal" };
 	let sessionName = name;
 	const pi = {
@@ -138,20 +133,19 @@ function harness({
 		get activeTools() { return [...activeTools]; },
 		get sessionName() { return sessionName; },
 		setCurrentModel(model: { provider: string; id: string }) { currentModel = model; },
-		setAvailableTools(tools: string[]) { availableTools = [...tools]; },
 		async start() {
 			await handlers.get("session_start")?.({ reason }, ctx);
 		},
 	};
 }
 
-test("flag conflicts and invalid research modes fail personal", () => {
+test("personal and company flags conflict and fail personal", () => {
 	const conflict = parseFlags({ personal: true, company: true }, DEFAULT_TOOLS);
 	assert.equal(conflict.state.channel, "personal");
 	assert.match(conflict.error ?? "", /only one/);
-	const invalid = parseFlags({ companyResearch: "everything" }, DEFAULT_TOOLS);
-	assert.equal(invalid.state.channel, "personal");
-	assert.match(invalid.error ?? "", /web or local/);
+	const company = parseFlags({ company: true }, DEFAULT_TOOLS);
+	assert.equal(company.state.channel, "company");
+	assert.equal(company.explicit, true);
 });
 
 test("the latest marker wins so an upgrade can override an earlier personal marker", () => {
@@ -173,31 +167,6 @@ test("only marker-only names are treated as leftover channel names", () => {
 	assert.equal(isMarkerOnlyName("[PERSONAL] Research"), false);
 	assert.equal(isMarkerOnlyName("Research"), false);
 	assert.equal(isMarkerOnlyName(""), false);
-});
-
-test("web research permits only the explicit web tools", () => {
-	assert.equal(researchToolAllowed("web", WEB_TOOLS[0], {}, "/tmp"), true);
-	assert.equal(researchToolAllowed("web", WEB_TOOLS[1], {}, "/tmp"), true);
-	assert.equal(researchToolAllowed("web", "read", { path: "/tmp/a" }, "/tmp"), false);
-	assert.equal(researchToolAllowed("web", "codemode", {}, "/tmp"), false);
-});
-
-test("local research confines reads to real paths below cwd", () => {
-	const root = mkdtempSync(join(tmpdir(), "company-consent-"));
-	const outside = mkdtempSync(join(tmpdir(), "company-consent-outside-"));
-	try {
-		mkdirSync(join(root, "docs"));
-		symlinkSync(outside, join(root, "outside-link"));
-		assert.equal(pathIsWithinCwd({ path: "docs" }, root), true);
-		assert.equal(pathIsWithinCwd({ path: outside }, root), false);
-		assert.equal(pathIsWithinCwd({ path: "outside-link" }, root), false);
-		assert.equal(pathIsWithinCwd({ paths: ["docs"] }, root), false);
-		assert.equal(researchToolAllowed("local", "read", { path: "docs" }, root), true);
-		assert.equal(researchToolAllowed("local", "bash", { command: "pwd" }, root), false);
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-		rmSync(outside, { recursive: true, force: true });
-	}
 });
 
 test("non-interactive startup defaults to personal", async () => {
@@ -222,42 +191,6 @@ test("leftover marker-only session names are cleared on start", async () => {
 	const kept = harness({ name: "[PERSONAL] Research" });
 	await kept.start();
 	assert.equal(kept.sessionName, "[PERSONAL] Research");
-});
-
-test("web research selects company and only web tools", async () => {
-	const h = harness({ flags: { "company-research": "web" } });
-	await h.start();
-	assert.equal(h.selected.at(-1), "magpie/group/company-first");
-	assert.deepEqual(h.activeTools, [...WEB_TOOLS]);
-});
-
-test("research tools can arrive after session start", async () => {
-	const h = harness({ flags: { "company-research": "web" } });
-	h.setAvailableTools(DEFAULT_TOOLS);
-	await h.start();
-	assert.equal(h.selected.at(-1), "magpie/group/company-first");
-	h.setAvailableTools(ALL_TOOLS);
-	await h.handlers.get("before_agent_start")?.({}, h.ctx);
-	assert.deepEqual(h.activeTools, [...WEB_TOOLS]);
-});
-
-test("missing research tools downgrade before the first agent request", async () => {
-	const h = harness({ flags: { "company-research": "web" } });
-	h.setAvailableTools(DEFAULT_TOOLS);
-	await h.start();
-	await h.handlers.get("before_agent_start")?.({}, h.ctx);
-	assert.equal(h.selected.at(-1), "magpie/group/personal");
-	assert.equal((h.appended.at(-1) as { data: { channel: string } }).data.channel, "personal");
-});
-
-test("local research selects read-only local and web tools", async () => {
-	const h = harness({ flags: { "company-research": "local" } });
-	await h.start();
-	assert.deepEqual(h.activeTools, [...WEB_TOOLS, ...LOCAL_READ_TOOLS]);
-	const toolCall = h.handlers.get("tool_call");
-	assert.equal(toolCall?.({ toolName: "read", input: { path: "/tmp" } }, h.ctx), undefined);
-	assert.equal(toolCall?.({ toolName: "codemode", input: {} }, h.ctx)?.block, true);
-	assert.equal(toolCall?.({ toolName: "read", input: { path: "/etc" } }, h.ctx)?.block, true);
 });
 
 test("company flags cannot authorize unknown or personal history", async () => {
@@ -285,15 +218,6 @@ test("company history keeps its marker on resume in every mode without asking ag
 	}
 });
 
-test("company research marker survives resume with its restricted tools", async () => {
-	const h = harness({ mode: "tui", reason: "resume", entries: [stateEntry("company", "web")] });
-	await h.start();
-	assert.equal(h.selected.at(-1), "magpie/group/company-first");
-	assert.deepEqual(h.activeTools, [...WEB_TOOLS]);
-	assert.equal(h.appended.length, 0);
-	assert.deepEqual(h.confirmCalls, []);
-});
-
 test("an explicit personal flag overrides a company marker on resume", async () => {
 	const h = harness({ entries: [stateEntry("company")], flags: { personal: true }, reason: "resume" });
 	await h.start();
@@ -315,7 +239,7 @@ test("explicit company authorization resumes company history", async () => {
 });
 
 test("private downgrades and restores original tools", async () => {
-	const h = harness({ flags: { "company-research": "web" } });
+	const h = harness({ flags: { company: true } });
 	await h.start();
 	await h.commands.get("private")?.("", h.ctx);
 	assert.equal(h.selected.at(-1), "magpie/group/personal");
@@ -504,21 +428,19 @@ test("config defaults and overrides normalize safely", () => {
 	assert.equal(defaults.provider, "magpie");
 	assert.equal(defaults.personalModel, "group/personal");
 	assert.equal(defaults.companyModel, "group/company-first");
+	assert.deepEqual(defaults.companyMatch, ["group/company-first"]);
 	const custom = normalizeConfig({
 		provider: "other",
 		personalModel: "group/private",
 		companyModel: "group/work",
 		companyMatch: ["api-local/*", "group/work"],
-		research: { web: ["search"], local: ["read"] },
 	});
 	assert.equal(custom.provider, "other");
 	assert.equal(custom.personalModel, "group/private");
 	assert.equal(custom.companyModel, "group/work");
 	assert.deepEqual(custom.companyMatch, ["api-local/*", "group/work"]);
-	assert.deepEqual(custom.research, { web: ["search"], local: ["read"] });
-	const malformed = normalizeConfig({ companyMatch: "not-a-list", research: { web: [1] } });
+	const malformed = normalizeConfig({ companyMatch: "not-a-list" });
 	assert.deepEqual(malformed.companyMatch, ["group/company-first"]);
-	assert.deepEqual(malformed.research.web, ["mcp__parallel_search__web_search", "mcp__parallel_search__web_fetch"]);
 });
 
 test("company model classification follows the configured glob patterns", () => {

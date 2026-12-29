@@ -1,17 +1,12 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const STATE_ENTRY = "company-consent-state";
 const STATUS_KEY = "company-consent";
 const ASK_STATUS_KEY = "company-consent-ask";
 const ASK_TIMEOUT_MS = 180_000;
-
-export interface ResearchToolsConfig {
-	web: string[];
-	local: string[];
-}
 
 export interface ConsentConfig {
 	/** Provider holding the routing-group models (Pi provider id). */
@@ -22,8 +17,6 @@ export interface ConsentConfig {
 	companyModel: string;
 	/** Glob patterns over model ids (of `provider`) that mark a model as a company model. */
 	companyMatch: string[];
-	/** Tool names allowed in each research mode. */
-	research: ResearchToolsConfig;
 }
 
 export const DEFAULT_CONFIG: ConsentConfig = {
@@ -31,28 +24,18 @@ export const DEFAULT_CONFIG: ConsentConfig = {
 	personalModel: "group/personal",
 	companyModel: "group/company-first",
 	companyMatch: ["group/company-first"],
-	research: {
-		web: ["mcp__parallel_search__web_search", "mcp__parallel_search__web_fetch"],
-		local: ["read", "grep", "find", "ls"],
-	},
 };
 
-export const WEB_TOOLS = DEFAULT_CONFIG.research.web;
-export const LOCAL_READ_TOOLS = DEFAULT_CONFIG.research.local;
-
 export type Channel = "personal" | "company";
-export type ResearchMode = "web" | "local";
 
 export interface ChannelState {
 	channel: Channel;
-	research?: ResearchMode;
 	originalTools: string[];
 }
 
 export interface ConsentFlags {
 	personal?: boolean;
 	company?: boolean;
-	companyResearch?: string;
 }
 
 export interface ParsedFlags {
@@ -84,16 +67,11 @@ export function normalizeConfig(raw: unknown): ConsentConfig {
 	const companyModel =
 		typeof input.companyModel === "string" && input.companyModel ? input.companyModel : DEFAULT_CONFIG.companyModel;
 	const companyMatch = stringList(input.companyMatch) ?? [...DEFAULT_CONFIG.companyMatch];
-	const researchInput =
-		input.research && typeof input.research === "object" ? (input.research as Record<string, unknown>) : {};
-	const web = stringList(researchInput.web) ?? [...DEFAULT_CONFIG.research.web];
-	const local = stringList(researchInput.local) ?? [...DEFAULT_CONFIG.research.local];
 	return {
 		provider,
 		personalModel,
 		companyModel,
 		companyMatch: [...companyMatch],
-		research: { web: [...web], local: [...local] },
 	};
 }
 
@@ -145,23 +123,15 @@ export function personalState(originalTools: string[]): ChannelState {
 	return { channel: "personal", originalTools: [...originalTools] };
 }
 
-export function companyState(originalTools: string[], research?: ResearchMode): ChannelState {
-	return { channel: "company", research, originalTools: [...originalTools] };
+export function companyState(originalTools: string[]): ChannelState {
+	return { channel: "company", originalTools: [...originalTools] };
 }
 
 export function parseFlags(flags: ConsentFlags, originalTools: string[]): ParsedFlags {
-	const hasResearch = flags.companyResearch !== undefined;
-	const explicit = Boolean(flags.personal || flags.company || hasResearch);
+	const explicit = Boolean(flags.personal || flags.company);
 	const personal = personalState(originalTools);
-	const requested = Number(Boolean(flags.personal)) + Number(Boolean(flags.company)) + Number(hasResearch);
-	if (requested > 1) {
-		return { explicit: true, state: personal, error: "Choose only one of --personal, --company, or --company-research." };
-	}
-	if (hasResearch) {
-		if (flags.companyResearch !== "web" && flags.companyResearch !== "local") {
-			return { explicit: true, state: personal, error: "--company-research must be web or local." };
-		}
-		return { explicit: true, state: companyState(originalTools, flags.companyResearch) };
+	if (flags.personal && flags.company) {
+		return { explicit: true, state: personal, error: "Choose only one of --personal or --company." };
 	}
 	if (flags.company) return { explicit: true, state: companyState(originalTools) };
 	return { explicit, state: personal };
@@ -174,12 +144,7 @@ export function restoreState(entries: StoredEntry[], fallbackTools: string[]): C
 		if (entry.type !== "custom" || entry.customType !== STATE_ENTRY || !entry.data) continue;
 		const data = entry.data as Partial<ChannelState>;
 		if (data.channel === "personal") restored = personalState(data.originalTools ?? fallbackTools);
-		if (data.channel === "company") {
-			restored = companyState(
-				data.originalTools ?? fallbackTools,
-				data.research === "web" || data.research === "local" ? data.research : undefined,
-			);
-		}
+		if (data.channel === "company") restored = companyState(data.originalTools ?? fallbackTools);
 	}
 	return restored;
 }
@@ -191,33 +156,6 @@ export function hasConversation(entries: StoredEntry[]): boolean {
 /** Names that only carry an old channel marker and no user title. */
 export function isMarkerOnlyName(name: string | undefined): boolean {
 	return Boolean(name && /^\[(?:COMPANY|PERSONAL)\]$/u.test(name.trim()));
-}
-
-export function pathIsWithinCwd(input: unknown, cwd: string, canonicalize: (path: string) => string = realpathSync): boolean {
-	if (!input || typeof input !== "object" || "paths" in input) return false;
-	const rawPath = (input as { path?: unknown }).path ?? cwd;
-	if (typeof rawPath !== "string") return false;
-	try {
-		const root = canonicalize(cwd);
-		const target = canonicalize(resolve(cwd, rawPath));
-		const rel = relative(root, target);
-		return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-	} catch {
-		return false;
-	}
-}
-
-export function researchToolAllowed(
-	research: ResearchMode,
-	toolName: string,
-	input: unknown,
-	cwd: string,
-	canonicalize: (path: string) => string = realpathSync,
-	tools: ResearchToolsConfig = DEFAULT_CONFIG.research,
-): boolean {
-	if (tools.web.includes(toolName)) return true;
-	if (research !== "local" || !tools.local.includes(toolName)) return false;
-	return pathIsWithinCwd(input, cwd, canonicalize);
 }
 
 function modelIdFor(config: ConsentConfig, channel: Channel): string {
@@ -250,10 +188,6 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 		type: "boolean",
 		default: false,
 	});
-	pi.registerFlag("company-research", {
-		description: "Company route with restricted research tools: web or local",
-		type: "string",
-	});
 
 	let activeState = personalState([]);
 	let applying = false;
@@ -265,29 +199,11 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 	function render(ctx: ExtensionContext): void {
 		if (ctx.hasUI) {
 			const company = activeState.channel === "company";
-			const suffix = activeState.research ? ` ${activeState.research.toUpperCase()} RESEARCH` : "";
 			ctx.ui.setStatus(
 				STATUS_KEY,
-				ctx.ui.theme.fg(company ? "warning" : "success", `${company ? "COMPANY" : "PERSONAL"}${suffix}`),
+				ctx.ui.theme.fg(company ? "warning" : "success", company ? "COMPANY" : "PERSONAL"),
 			);
 		}
-	}
-
-	function availableTools(names: readonly string[]): string[] {
-		const available = new Set(pi.getAllTools().map((tool) => tool.name));
-		return names.filter((name) => available.has(name));
-	}
-
-	function applyResearchTools(state: ChannelState): boolean {
-		if (!state.research) return true;
-		const web = config.research.web;
-		const local = config.research.local;
-		const required = state.research === "local" && local.length ? [...web, local[0]] : [...web];
-		const present = availableTools(required);
-		if (present.length !== required.length) return false;
-		const desired = state.research === "web" ? web : [...web, ...local];
-		pi.setActiveTools(availableTools(desired));
-		return true;
 	}
 
 	async function setChannelModel(ctx: ExtensionContext, channel: Channel): Promise<boolean> {
@@ -305,7 +221,7 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 	async function applyState(ctx: ExtensionContext, requested: ChannelState, persist: boolean): Promise<boolean> {
 		applying = true;
 		try {
-			let next = companyState(requested.originalTools, requested.research);
+			let next = companyState(requested.originalTools);
 			if (requested.channel === "personal") next = personalState(requested.originalTools);
 			let applied = true;
 			if (next.channel === "company" && !(await setChannelModel(ctx, "company"))) {
@@ -313,19 +229,15 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 				applied = false;
 				persist = false;
 			}
-			if (next.channel === "company" && next.research) applyResearchTools(next);
 			if (next.channel === "personal") {
 				await setChannelModel(ctx, "personal");
-				pi.setActiveTools(next.originalTools);
-			} else if (!next.research) {
-				pi.setActiveTools(next.originalTools);
 			}
+			pi.setActiveTools(next.originalTools);
 			activeState = next;
 			render(ctx);
 			if (persist) {
 				pi.appendEntry(STATE_ENTRY, {
 					channel: next.channel,
-					...(next.research ? { research: next.research } : {}),
 					originalTools: next.originalTools,
 				});
 			}
@@ -353,7 +265,6 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 			{
 				personal: Boolean(pi.getFlag("personal")),
 				company: Boolean(pi.getFlag("company")),
-				companyResearch: pi.getFlag("company-research") as string | undefined,
 			},
 			initialTools,
 		);
@@ -373,7 +284,7 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 			// The session file already records the consent, so resume, reload, fork and
 			// non-interactive continuation keep the marker without asking again.
 			next = flags.explicit ? flags.state : restored;
-			persist = next.channel !== restored.channel || next.research !== restored.research;
+			persist = next.channel !== restored.channel;
 		} else if (oldConversation) {
 			if (flags.explicit && flags.state.channel === "company") {
 				next = personalState(initialTools);
@@ -430,33 +341,6 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 
 	pi.on("before_agent_start", async (_event, ctx) => {
 		if (!applying) await enforceModel(ctx);
-		if (activeState.research && !applyResearchTools(activeState)) {
-			notify(ctx, "Required research tools are unavailable; using PERSONAL instead.", "warning");
-			await applyState(ctx, personalState(activeState.originalTools), true);
-		}
-	});
-
-	pi.on("tool_call", (event, ctx) => {
-		if (!activeState.research) return undefined;
-		if (researchToolAllowed(activeState.research, event.toolName, event.input, ctx.cwd, realpathSync, config.research)) {
-			return undefined;
-		}
-		return {
-			block: true,
-			reason: `${event.toolName} is outside ${activeState.research.toUpperCase()} RESEARCH permissions.`,
-		};
-	});
-
-	pi.on("user_bash", (_event, ctx) => {
-		if (!activeState.research) return undefined;
-		return {
-			result: {
-				output: `Shell commands are disabled in ${activeState.research.toUpperCase()} RESEARCH mode.`,
-				exitCode: 1,
-				cancelled: false,
-				truncated: false,
-			},
-		};
 	});
 
 	pi.registerCommand("company", {

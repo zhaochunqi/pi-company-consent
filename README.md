@@ -29,18 +29,13 @@ The extension reads optional JSON from `PI_COMPANY_CONSENT_CONFIG`, else `<agent
   "provider": "magpie",
   "personalModel": "group/personal",
   "companyModel": "group/company-first",
-  "companyMatch": ["group/company-first", "group/company", "api-local/*"],
-  "research": {
-    "web": ["mcp__parallel_search__web_search", "mcp__parallel_search__web_fetch"],
-    "local": ["read", "grep", "find", "ls"]
-  }
+  "companyMatch": ["group/company-first", "group/company", "api-local/*"]
 }
 ```
 
 - `provider`: Pi provider id that holds the routing-group models.
 - `personalModel` / `companyModel`: default model ids for the two channels.
 - `companyMatch`: glob patterns over model ids (of `provider`) that mark a model as a company model (e.g. `api-local/*`, `group/company*`).
-- `research.web` / `research.local`: tool names allowed in each research mode.
 
 All values above other than `companyMatch`'s expanded list are the built-in defaults; `companyMatch` defaults to `["group/company-first"]`.
 
@@ -50,8 +45,6 @@ All values above other than `companyMatch`'s expanded list are the built-in defa
 pi                              # TUI new session asks first; PERSONAL is the default
 pi --personal                   # no prompt, personal only (used by rex-dispatch)
 pi --company                    # company-first, personal fallback
-pi --company-research=web       # company model + only web search/fetch tools
-pi --company-research=local     # adds read-only file tools under the current directory
 ```
 
 Session state is stored in the Pi session file:
@@ -64,12 +57,6 @@ Session state is stored in the Pi session file:
   - a PERSONAL session may pick any non-company model directly;
   - a PERSONAL session picking a company model (per `companyMatch`) asks once; approving keeps the picked model and records the session as COMPANY, declining reverts to the personal default. Non-interactive sessions cannot confirm and revert instead.
 - The footer shows `PERSONAL` or `COMPANY`. User session names are left untouched; leftover marker-only names are cleared.
-
-Research restrictions:
-
-- `web` allows only the tools in `research.web` (default `mcp__parallel_search__web_search` and `mcp__parallel_search__web_fetch`).
-- `local` adds the tools in `research.local` (default `read`, `grep`, `find`, `ls`) confined to real paths below the session working directory.
-- Shell, codemode, writes, and symlink escapes are blocked. If required tools are missing before the first agent request, the session downgrades to personal.
 
 ## One-shot company questions
 

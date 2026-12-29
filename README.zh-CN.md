@@ -29,18 +29,13 @@ magpie pi group/personal
   "provider": "magpie",
   "personalModel": "group/personal",
   "companyModel": "group/company-first",
-  "companyMatch": ["group/company-first", "group/company", "api-local/*"],
-  "research": {
-    "web": ["mcp__parallel_search__web_search", "mcp__parallel_search__web_fetch"],
-    "local": ["read", "grep", "find", "ls"]
-  }
+  "companyMatch": ["group/company-first", "group/company", "api-local/*"]
 }
 ```
 
 - `provider`：Pi 里承载路由组模型的 provider id。
 - `personalModel` / `companyModel`：两个通道的默认模型 id。
 - `companyMatch`：匹配公司侧模型的 glob 模式（对 `provider` 下的模型 id 匹配，例如 `api-local/*`、`group/company*`）。
-- `research.web` / `research.local`：各调研模式允许的工具名。
 
 除 `companyMatch` 外上述值即内置默认值；`companyMatch` 默认为 `["group/company-first"]`。
 
@@ -50,8 +45,6 @@ magpie pi group/personal
 pi                              # 交互式新会话先询问，默认 PERSONAL
 pi --personal                   # 不询问，纯个人通道（rex-dispatch 默认）
 pi --company                    # 公司优先，个人兜底
-pi --company-research=web       # 公司模型 + 仅网页搜索/抓取工具
-pi --company-research=local     # 再加当前目录内只读文件工具
 ```
 
 规则：
@@ -64,12 +57,6 @@ pi --company-research=local     # 再加当前目录内只读文件工具
   - 个人通道可直接选任意非公司模型；
   - 个人通道选到公司模型（按 `companyMatch`）时询问一次；确认后保留所选模型并把会话标记为 COMPANY，拒绝则退回个人默认模型。非交互会话无法确认，会直接退回。
 - footer 显示 `PERSONAL` / `COMPANY`，不改写用户会话名；遗留的纯标记名称会被清除。
-
-调研限制：
-
-- `web` 只允许 `research.web` 中的工具（默认 `mcp__parallel_search__web_search` 和 `mcp__parallel_search__web_fetch`）。
-- `local` 增加 `research.local` 中的工具（默认 `read`、`grep`、`find`、`ls`），只能读取当前工作目录真实路径内的文件。
-- shell、codemode、写入和符号链接逃逸都会被阻止；首次请求前若工具不可用，自动降级为个人通道。
 
 ## 单次公司提问
 
