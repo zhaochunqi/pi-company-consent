@@ -8,7 +8,7 @@ Pi 扩展：默认使用个人通道，只有显式授权才使用公司模型�
 pi install git:github.com/zhaochunqi/pi-company-consent
 ```
 
-需要 Magpie 中两个路由组：
+需要 Magpie 中两个路由组（或用配置指向你自己的模型 id）：
 
 - `group/personal`：只包含个人 provider。
 - `group/company-first`：公司模型优先，个人通道兜底。推荐配置：
@@ -19,6 +19,30 @@ magpie group add company-first \
   routing=order
 magpie pi group/personal
 ```
+
+## 配置
+
+扩展读取可选的 JSON 配置：优先 `PI_COMPANY_CONSENT_CONFIG`，否则 `<agent-dir>/company-consent.json`（`<agent-dir>` 是 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`）。缺失的字段保留默认值：
+
+```json
+{
+  "provider": "magpie",
+  "personalModel": "group/personal",
+  "companyModel": "group/company-first",
+  "companyMatch": ["group/company-first", "group/company", "api-local/*"],
+  "research": {
+    "web": ["mcp__parallel_search__web_search", "mcp__parallel_search__web_fetch"],
+    "local": ["read", "grep", "find", "ls"]
+  }
+}
+```
+
+- `provider`：Pi 里承载路由组模型的 provider id。
+- `personalModel` / `companyModel`：两个通道的默认模型 id。
+- `companyMatch`：匹配公司侧模型的 glob 模式（对 `provider` 下的模型 id 匹配，例如 `api-local/*`、`group/company*`）。
+- `research.web` / `research.local`：各调研模式允许的工具名。
+
+除 `companyMatch` 外上述值即内置默认值；`companyMatch` 默认为 `["group/company-first"]`。
 
 ## 会话通道
 
@@ -35,13 +59,16 @@ pi --company-research=local     # 再加当前目录内只读文件工具
 - 最新通道标记生效；参数不能升级未知或已有历史，但 `/company` 在存在对话时会先确认再升级。
 - resume、reload、fork 和非交互续跑沿用已记录的通道标记，不再重新询问；显式 `--personal` 仍可覆盖。没有标记的已有历史只在交互式 TUI 询问一次，非交互默认 PERSONAL。
 - `/private` 降级为个人并恢复原始工具集；`/company` 可再次升级。
-- 个人通道下 `/model` 和 Ctrl+P 不能切到 `group/company-first`；公司通道可以自由切回 `group/personal`，再切回 `group/company-first`。
+- `/model` 和 Ctrl+P 手动选择的模型始终生效；通道只决定默认模型和不询问时的许可范围：
+  - 公司通道可选任意模型（公司或个人），不改变通道；
+  - 个人通道可直接选任意非公司模型；
+  - 个人通道选到公司模型（按 `companyMatch`）时询问一次；确认后保留所选模型并把会话标记为 COMPANY，拒绝则退回个人默认模型。非交互会话无法确认，会直接退回。
 - footer 显示 `PERSONAL` / `COMPANY`，不改写用户会话名；遗留的纯标记名称会被清除。
 
 调研限制：
 
-- `web` 只允许 `mcp__parallel_search__web_search` 和 `mcp__parallel_search__web_fetch`。
-- `local` 增加 `read`、`grep`、`find`、`ls`，只能读取当前工作目录真实路径内的文件。
+- `web` 只允许 `research.web` 中的工具（默认 `mcp__parallel_search__web_search` 和 `mcp__parallel_search__web_fetch`）。
+- `local` 增加 `research.local` 中的工具（默认 `read`、`grep`、`find`、`ls`），只能读取当前工作目录真实路径内的文件。
 - shell、codemode、写入和符号链接逃逸都会被阻止；首次请求前若工具不可用，自动降级为个人通道。
 
 ## 单次公司提问
@@ -52,7 +79,7 @@ pi --company-research=local     # 再加当前目录内只读文件工具
 /ask-company 解释一下 Rust 的生命周期
 ```
 
-只用 `group/company-first` 发送你输入的这条问题，不带会话历史、启动上下文、工作目录、技能或工具。答案作为本地自定义消息保存到当前会话，不触发新一轮对话，也不改变会话通道；用量记为 `ask-company`。公司模型不可用时仍按路由组的个人兜底执行。
+只用公司模型（`companyModel`）发送你输入的这条问题，不带会话历史、启动上下文、工作目录、技能或工具。答案作为本地自定义消息保存到当前会话，不触发新一轮对话，也不改变会话通道；用量记为 `ask-company`。公司模型不可用时仍按路由组的个人兜底执行。
 
 扩展无法判断问题文本是否包含私人内容；主动粘贴私人内容即视为授权发送。
 

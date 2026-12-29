@@ -1,12 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import companyConsent, {
 	LOCAL_READ_TOOLS,
 	WEB_TOOLS,
+	configPath,
+	globMatches,
 	hasConversation,
+	isCompanyModel,
+	loadConfig,
+	modelPermitted,
+	normalizeConfig,
 	parseFlags,
 	pathIsWithinCwd,
 	researchToolAllowed,
@@ -43,6 +49,7 @@ function harness({
 	response = DEFAULT_RESPONSE,
 	name = "",
 	missingModels = [],
+	config,
 }: {
 	flags?: Record<string, unknown>;
 	entries?: unknown[];
@@ -53,6 +60,7 @@ function harness({
 	response?: unknown;
 	name?: string;
 	missingModels?: string[];
+	config?: Record<string, unknown>;
 } = {}) {
 	const handlers = new Map<string, Function>();
 	const commands = new Map<string, Function>();
@@ -113,7 +121,7 @@ function harness({
 		},
 		async waitForIdle() {},
 	};
-	companyConsent(pi as never);
+	companyConsent(pi as never, config === undefined ? {} : { config: normalizeConfig(config) });
 	return {
 		handlers,
 		commands,
@@ -354,15 +362,84 @@ test("/company requires confirmation when the session already has conversation",
 	assert.equal((approved.appended.at(-1) as { data: { channel: string } }).data.channel, "company");
 });
 
-test("personal sessions reject company model changes", async () => {
+test("personal sessions ask before switching to a company model and revert when declined", async () => {
+	const h = harness({ mode: "tui" });
+	await h.start();
+	const company = { provider: "magpie", id: "group/company-first" };
+	h.setCurrentModel(company);
+	await h.handlers.get("model_select")?.({ model: company }, h.ctx);
+	assert.equal(h.confirmCalls.length, 1);
+	assert.equal(h.selected.at(-1), "magpie/group/personal");
+	assert.equal(h.ctx.model.id, "group/personal");
+	assert.match(h.notifications.at(-1) ?? "", /remains PERSONAL/);
+});
+
+test("an approved company-model pick keeps the picked model and upgrades the marker", async () => {
+	const h = harness({
+		mode: "tui",
+		confirmed: true,
+		config: { companyMatch: ["group/company-first", "group/company", "api-local/*"] },
+	});
+	await h.start();
+	const qwen = { provider: "magpie", id: "api-local/local-qwen4-35b-a3b" };
+	h.setCurrentModel(qwen);
+	await h.handlers.get("model_select")?.({ model: qwen }, h.ctx);
+	assert.equal(h.confirmCalls.length, 1);
+	assert.equal(h.ctx.model.id, "api-local/local-qwen4-35b-a3b");
+	assert.equal(h.selected.at(-1), "magpie/group/personal");
+	assert.equal((h.appended.at(-1) as { data: { channel: string } }).data.channel, "company");
+	assert.match(h.statuses.at(-1) ?? "", /COMPANY/);
+	await h.handlers.get("before_agent_start")?.({}, h.ctx);
+	assert.equal(h.ctx.model.id, "api-local/local-qwen4-35b-a3b");
+});
+
+test("personal sessions may switch to any personal model without confirmation", async () => {
+	const h = harness({ mode: "tui" });
+	await h.start();
+	const daily = { provider: "magpie", id: "group/daily" };
+	h.setCurrentModel(daily);
+	await h.handlers.get("model_select")?.({ model: daily }, h.ctx);
+	assert.equal(h.confirmCalls.length, 0);
+	assert.equal(h.ctx.model.id, "group/daily");
+	assert.equal(h.appended.length, 1);
+	assert.equal((h.appended[0] as { data: { channel: string } }).data.channel, "personal");
+});
+
+test("non-interactive personal sessions revert company-model picks without leaking", async () => {
+	const h = harness({ mode: "print" });
+	await h.start();
+	const company = { provider: "magpie", id: "group/company-first" };
+	h.setCurrentModel(company);
+	await h.handlers.get("model_select")?.({ model: company }, h.ctx);
+	assert.equal(h.selected.at(-1), "magpie/group/personal");
+	assert.equal(h.appended.length, 1);
+	assert.equal((h.appended.at(-1) as { data: { channel: string } }).data.channel, "personal");
+});
+
+test("a personal channel refuses to run a company model at agent start", async () => {
 	const h = harness();
 	await h.start();
 	h.setCurrentModel({ provider: "magpie", id: "group/company-first" });
-	await h.handlers.get("model_select")?.({ model: h.ctx.model }, h.ctx);
-	assert.equal(h.selected.at(-1), "magpie/group/personal");
-	h.setCurrentModel({ provider: "magpie", id: "group/company-first" });
 	await h.handlers.get("before_agent_start")?.({}, h.ctx);
 	assert.equal(h.selected.at(-1), "magpie/group/personal");
+});
+
+test("company sessions may pick any model without changing the channel", async () => {
+	const h = harness({
+		mode: "tui",
+		flags: { company: true },
+		config: { companyMatch: ["group/company-first", "api-local/*"] },
+	});
+	await h.start();
+	const appendedAfterStart = h.appended.length;
+	const qwen = { provider: "magpie", id: "api-local/local-qwen4-35b-a3b" };
+	h.setCurrentModel(qwen);
+	await h.handlers.get("model_select")?.({ model: qwen }, h.ctx);
+	assert.equal(h.confirmCalls.length, 0);
+	assert.equal(h.ctx.model.id, "api-local/local-qwen4-35b-a3b");
+	assert.equal(h.appended.length, appendedAfterStart);
+	await h.handlers.get("before_agent_start")?.({}, h.ctx);
+	assert.equal(h.ctx.model.id, "api-local/local-qwen4-35b-a3b");
 });
 
 test("company sessions may temporarily use the personal route", async () => {
@@ -420,4 +497,71 @@ test("ask-company requires a question and reports provider errors", async () => 
 	await failed.commands.get("ask-company")?.("Explain something", failed.ctx);
 	assert.equal(failed.sentMessages.length, 0);
 	assert.match(failed.notifications.at(-1) ?? "", /quota exhausted/);
+});
+
+test("config defaults and overrides normalize safely", () => {
+	const defaults = normalizeConfig(undefined);
+	assert.equal(defaults.provider, "magpie");
+	assert.equal(defaults.personalModel, "group/personal");
+	assert.equal(defaults.companyModel, "group/company-first");
+	const custom = normalizeConfig({
+		provider: "other",
+		personalModel: "group/private",
+		companyModel: "group/work",
+		companyMatch: ["api-local/*", "group/work"],
+		research: { web: ["search"], local: ["read"] },
+	});
+	assert.equal(custom.provider, "other");
+	assert.equal(custom.personalModel, "group/private");
+	assert.equal(custom.companyModel, "group/work");
+	assert.deepEqual(custom.companyMatch, ["api-local/*", "group/work"]);
+	assert.deepEqual(custom.research, { web: ["search"], local: ["read"] });
+	const malformed = normalizeConfig({ companyMatch: "not-a-list", research: { web: [1] } });
+	assert.deepEqual(malformed.companyMatch, ["group/company-first"]);
+	assert.deepEqual(malformed.research.web, ["mcp__parallel_search__web_search", "mcp__parallel_search__web_fetch"]);
+});
+
+test("company model classification follows the configured glob patterns", () => {
+	const config = normalizeConfig({ companyMatch: ["group/company-first", "group/company", "api-local/*"] });
+	assert.equal(globMatches("api-local/*", "api-local/local-qwen4-35b-a3b"), true);
+	assert.equal(globMatches("api-local/*", "api-localx/qwen"), false);
+	assert.equal(isCompanyModel(config, "magpie", "api-local/local-qwen4-35b-a3b"), true);
+	assert.equal(isCompanyModel(config, "magpie", "group/company"), true);
+	assert.equal(isCompanyModel(config, "magpie", "group/personal"), false);
+	assert.equal(isCompanyModel(config, "anthropic", "api-local/local-qwen4-35b-a3b"), false);
+	assert.equal(modelPermitted(config, "personal", "magpie", "api-local/local-qwen4-35b-a3b"), false);
+	assert.equal(modelPermitted(config, "company", "magpie", "api-local/local-qwen4-35b-a3b"), true);
+	assert.equal(modelPermitted(config, "company", "magpie", "group/personal"), true);
+});
+
+test("config path and file loading fall back to defaults", () => {
+	assert.equal(configPath({ PI_COMPANY_CONSENT_CONFIG: "/tmp/custom.json" }), "/tmp/custom.json");
+	assert.match(configPath({ PI_CODING_AGENT_DIR: "/tmp/agent" }), /\/tmp\/agent\/company-consent\.json$/);
+	const dir = mkdtempSync(join(tmpdir(), "company-consent-config-"));
+	try {
+		const missing = loadConfig(join(dir, "missing.json"));
+		assert.equal(missing.error, undefined);
+		assert.equal(missing.config.companyModel, "group/company-first");
+		const path = join(dir, "company-consent.json");
+		writeFileSync(path, JSON.stringify({ companyMatch: ["api-local/*"] }));
+		const loaded = loadConfig(path);
+		assert.equal(loaded.error, undefined);
+		assert.deepEqual(loaded.config.companyMatch, ["api-local/*"]);
+		writeFileSync(path, "{not json");
+		const broken = loadConfig(path);
+		assert.match(broken.error ?? "", /Invalid JSON/);
+		assert.equal(broken.config.personalModel, "group/personal");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("custom personal and company models are used for channel defaults", async () => {
+	const h = harness({
+		config: { personalModel: "group/private", companyModel: "group/work" },
+	});
+	await h.start();
+	assert.equal(h.selected.at(-1), "magpie/group/private");
+	await h.commands.get("company")?.("", h.ctx);
+	assert.equal(h.selected.at(-1), "magpie/group/work");
 });

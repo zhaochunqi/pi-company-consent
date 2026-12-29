@@ -1,20 +1,44 @@
-import { realpathSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const STATE_ENTRY = "company-consent-state";
 const STATUS_KEY = "company-consent";
 const ASK_STATUS_KEY = "company-consent-ask";
-const MAGPIE_PROVIDER = "magpie";
-const PERSONAL_MODEL_ID = "group/personal";
-const COMPANY_MODEL_ID = "group/company-first";
 const ASK_TIMEOUT_MS = 180_000;
 
-export const WEB_TOOLS = [
-	"mcp__parallel_search__web_search",
-	"mcp__parallel_search__web_fetch",
-] as const;
-export const LOCAL_READ_TOOLS = ["read", "grep", "find", "ls"] as const;
+export interface ResearchToolsConfig {
+	web: string[];
+	local: string[];
+}
+
+export interface ConsentConfig {
+	/** Provider holding the routing-group models (Pi provider id). */
+	provider: string;
+	/** Model id a PERSONAL session selects by default. */
+	personalModel: string;
+	/** Model id a COMPANY session selects by default. */
+	companyModel: string;
+	/** Glob patterns over model ids (of `provider`) that mark a model as a company model. */
+	companyMatch: string[];
+	/** Tool names allowed in each research mode. */
+	research: ResearchToolsConfig;
+}
+
+export const DEFAULT_CONFIG: ConsentConfig = {
+	provider: "magpie",
+	personalModel: "group/personal",
+	companyModel: "group/company-first",
+	companyMatch: ["group/company-first"],
+	research: {
+		web: ["mcp__parallel_search__web_search", "mcp__parallel_search__web_fetch"],
+		local: ["read", "grep", "find", "ls"],
+	},
+};
+
+export const WEB_TOOLS = DEFAULT_CONFIG.research.web;
+export const LOCAL_READ_TOOLS = DEFAULT_CONFIG.research.local;
 
 export type Channel = "personal" | "company";
 export type ResearchMode = "web" | "local";
@@ -41,6 +65,80 @@ interface StoredEntry {
 	type: string;
 	customType?: string;
 	data?: unknown;
+}
+
+function stringList(value: unknown): string[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	const list = value.filter((item): item is string => typeof item === "string" && item.length > 0);
+	return list.length === value.length ? list : undefined;
+}
+
+/** Merge a parsed JSON config over the built-in defaults, ignoring wrong-typed fields. */
+export function normalizeConfig(raw: unknown): ConsentConfig {
+	const input = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const provider = typeof input.provider === "string" && input.provider ? input.provider : DEFAULT_CONFIG.provider;
+	const personalModel =
+		typeof input.personalModel === "string" && input.personalModel
+			? input.personalModel
+			: DEFAULT_CONFIG.personalModel;
+	const companyModel =
+		typeof input.companyModel === "string" && input.companyModel ? input.companyModel : DEFAULT_CONFIG.companyModel;
+	const companyMatch = stringList(input.companyMatch) ?? [...DEFAULT_CONFIG.companyMatch];
+	const researchInput =
+		input.research && typeof input.research === "object" ? (input.research as Record<string, unknown>) : {};
+	const web = stringList(researchInput.web) ?? [...DEFAULT_CONFIG.research.web];
+	const local = stringList(researchInput.local) ?? [...DEFAULT_CONFIG.research.local];
+	return {
+		provider,
+		personalModel,
+		companyModel,
+		companyMatch: [...companyMatch],
+		research: { web: [...web], local: [...local] },
+	};
+}
+
+/** Where the config file lives: `PI_COMPANY_CONSENT_CONFIG`, else `<agent-dir>/company-consent.json`. */
+export function configPath(env: Record<string, string | undefined> = process.env): string {
+	if (env.PI_COMPANY_CONSENT_CONFIG) return env.PI_COMPANY_CONSENT_CONFIG;
+	const agentDir = env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+	return join(agentDir, "company-consent.json");
+}
+
+export function loadConfig(path: string): { config: ConsentConfig; error?: string } {
+	let text: string;
+	try {
+		text = readFileSync(path, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { config: normalizeConfig(undefined) };
+		const message = error instanceof Error ? error.message : String(error);
+		return { config: normalizeConfig(undefined), error: `Could not read ${path}: ${message}.` };
+	}
+	try {
+		return { config: normalizeConfig(JSON.parse(text)) };
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return { config: normalizeConfig(undefined), error: `Invalid JSON in ${path}: ${message}.` };
+	}
+}
+
+export function globMatches(pattern: string, value: string): boolean {
+	const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/gu, ".*");
+	return new RegExp(`^${escaped}$`, "u").test(value);
+}
+
+/** True when the model is served by a company-side route, per the configured patterns. */
+export function isCompanyModel(config: ConsentConfig, provider: string, id: string): boolean {
+	if (provider !== config.provider) return false;
+	return config.companyMatch.some((pattern) => globMatches(pattern, id));
+}
+
+/**
+ * A COMPANY session may use any model (company or personal); a PERSONAL session
+ * may use anything that is not a company model.
+ */
+export function modelPermitted(config: ConsentConfig, channel: Channel, provider: string, id: string): boolean {
+	if (channel === "company") return true;
+	return !isCompanyModel(config, provider, id);
 }
 
 export function personalState(originalTools: string[]): ChannelState {
@@ -114,25 +212,34 @@ export function researchToolAllowed(
 	toolName: string,
 	input: unknown,
 	cwd: string,
-	canonicalize?: (path: string) => string,
+	canonicalize: (path: string) => string = realpathSync,
+	tools: ResearchToolsConfig = DEFAULT_CONFIG.research,
 ): boolean {
-	if ((WEB_TOOLS as readonly string[]).includes(toolName)) return true;
-	if (research !== "local" || !(LOCAL_READ_TOOLS as readonly string[]).includes(toolName)) return false;
+	if (tools.web.includes(toolName)) return true;
+	if (research !== "local" || !tools.local.includes(toolName)) return false;
 	return pathIsWithinCwd(input, cwd, canonicalize);
 }
 
-function modelIdFor(channel: Channel): string {
-	return channel === "company" ? COMPANY_MODEL_ID : PERSONAL_MODEL_ID;
+function modelIdFor(config: ConsentConfig, channel: Channel): string {
+	return channel === "company" ? config.companyModel : config.personalModel;
 }
 
-/** A company session may fall back to the personal route; a personal session never selects the company route. */
-export function modelAllowedFor(channel: Channel, provider: string, id: string): boolean {
-	if (provider !== MAGPIE_PROVIDER) return false;
-	if (id === PERSONAL_MODEL_ID) return true;
-	return channel === "company" && id === COMPANY_MODEL_ID;
+export interface CompanyConsentOptions {
+	config?: ConsentConfig;
+	configError?: string;
 }
 
-export default function companyConsent(pi: ExtensionAPI): void {
+export default function companyConsent(pi: ExtensionAPI, options: CompanyConsentOptions = {}): void {
+	let config: ConsentConfig;
+	let configError = options.configError;
+	if (options.config) {
+		config = normalizeConfig(options.config);
+	} else {
+		const loaded = loadConfig(configPath());
+		config = loaded.config;
+		configError = loaded.error;
+	}
+
 	pi.registerFlag("personal", {
 		description: "Use the personal-only route without a consent prompt",
 		type: "boolean",
@@ -173,23 +280,25 @@ export default function companyConsent(pi: ExtensionAPI): void {
 
 	function applyResearchTools(state: ChannelState): boolean {
 		if (!state.research) return true;
-		const required = [...WEB_TOOLS, ...(state.research === "local" ? ["read"] : [])];
+		const web = config.research.web;
+		const local = config.research.local;
+		const required = state.research === "local" && local.length ? [...web, local[0]] : [...web];
 		const present = availableTools(required);
 		if (present.length !== required.length) return false;
-		const desired = state.research === "web" ? WEB_TOOLS : [...WEB_TOOLS, ...LOCAL_READ_TOOLS];
+		const desired = state.research === "web" ? web : [...web, ...local];
 		pi.setActiveTools(availableTools(desired));
 		return true;
 	}
 
 	async function setChannelModel(ctx: ExtensionContext, channel: Channel): Promise<boolean> {
-		const id = modelIdFor(channel);
-		const model = ctx.modelRegistry.find(MAGPIE_PROVIDER, id);
+		const id = modelIdFor(config, channel);
+		const model = ctx.modelRegistry.find(config.provider, id);
 		if (!model) {
-			notify(ctx, `Model ${MAGPIE_PROVIDER}/${id} is unavailable.`, "error");
+			notify(ctx, `Model ${config.provider}/${id} is unavailable.`, "error");
 			return false;
 		}
 		const ok = await pi.setModel(model);
-		if (!ok) notify(ctx, `Could not select ${MAGPIE_PROVIDER}/${id}.`, "error");
+		if (!ok) notify(ctx, `Could not select ${config.provider}/${id}.`, "error");
 		return ok;
 	}
 
@@ -227,7 +336,7 @@ export default function companyConsent(pi: ExtensionAPI): void {
 	}
 
 	async function enforceModel(ctx: ExtensionContext): Promise<void> {
-		if (ctx.model && modelAllowedFor(activeState.channel, ctx.model.provider, ctx.model.id)) return;
+		if (ctx.model && modelPermitted(config, activeState.channel, ctx.model.provider, ctx.model.id)) return;
 		applying = true;
 		try {
 			await setChannelModel(ctx, activeState.channel);
@@ -248,6 +357,7 @@ export default function companyConsent(pi: ExtensionAPI): void {
 			},
 			initialTools,
 		);
+		if (configError) notify(ctx, `${configError} Using built-in defaults.`, "warning");
 		if (flags.error) notify(ctx, `${flags.error} Using PERSONAL.`, "warning");
 
 		let next: ChannelState;
@@ -288,14 +398,34 @@ export default function companyConsent(pi: ExtensionAPI): void {
 
 	pi.on("model_select", async (event, ctx) => {
 		if (applying) return;
-		if (modelAllowedFor(activeState.channel, event.model.provider, event.model.id)) return;
-		notify(
-			ctx,
-			`This session is locked to ${modelIdFor(activeState.channel)}.` +
-				(activeState.channel === "company" ? " A COMPANY session only accepts group/company-first or group/personal." : " Use /company to upgrade."),
-			"warning",
+		const { provider, id } = event.model;
+		// A COMPANY session may pick any model; a PERSONAL session may pick anything
+		// that is not a company model without asking.
+		if (activeState.channel === "company" || !isCompanyModel(config, provider, id)) return;
+		// An explicit pick of a company model in a PERSONAL session: confirm, then
+		// keep the picked model and record the upgrade.
+		if (!ctx.hasUI) {
+			notify(
+				ctx,
+				`This session is PERSONAL; ${provider}/${id} is a company model. Use --company or /company to authorize it.`,
+				"warning",
+			);
+			await enforceModel(ctx);
+			return;
+		}
+		const approved = await ctx.ui.confirm(
+			"Send this session to a company model?",
+			`${provider}/${id} is a company model. Conversation in this session will be sent to it, and the session becomes COMPANY.`,
 		);
-		await enforceModel(ctx);
+		if (!approved) {
+			notify(ctx, "Session remains PERSONAL.", "warning");
+			await enforceModel(ctx);
+			return;
+		}
+		activeState = companyState(activeState.originalTools);
+		render(ctx);
+		pi.appendEntry(STATE_ENTRY, { channel: "company", originalTools: activeState.originalTools });
+		notify(ctx, `Session upgraded to COMPANY for ${provider}/${id}.`);
 	});
 
 	pi.on("before_agent_start", async (_event, ctx) => {
@@ -308,7 +438,9 @@ export default function companyConsent(pi: ExtensionAPI): void {
 
 	pi.on("tool_call", (event, ctx) => {
 		if (!activeState.research) return undefined;
-		if (researchToolAllowed(activeState.research, event.toolName, event.input, ctx.cwd)) return undefined;
+		if (researchToolAllowed(activeState.research, event.toolName, event.input, ctx.cwd, realpathSync, config.research)) {
+			return undefined;
+		}
 		return {
 			block: true,
 			reason: `${event.toolName} is outside ${activeState.research.toUpperCase()} RESEARCH permissions.`,
@@ -373,9 +505,9 @@ export default function companyConsent(pi: ExtensionAPI): void {
 				notify(ctx, "Usage: /ask-company <question>", "warning");
 				return;
 			}
-			const model = ctx.modelRegistry.find(MAGPIE_PROVIDER, COMPANY_MODEL_ID);
+			const model = ctx.modelRegistry.find(config.provider, config.companyModel);
 			if (!model) {
-				notify(ctx, `Model ${MAGPIE_PROVIDER}/${COMPANY_MODEL_ID} is unavailable.`, "error");
+				notify(ctx, `Model ${config.provider}/${config.companyModel} is unavailable.`, "error");
 				return;
 			}
 			const controller = new AbortController();
