@@ -7,6 +7,7 @@ import companyConsent, {
 	configPath,
 	globMatches,
 	hasConversation,
+	hasStartupModelArg,
 	isCompanyModel,
 	loadConfig,
 	modelPermitted,
@@ -46,6 +47,7 @@ function harness({
 	missingModels = [],
 	config,
 	model = { provider: "magpie", id: "group/personal" },
+	argv,
 }: {
 	flags?: Record<string, unknown>;
 	entries?: unknown[];
@@ -58,6 +60,7 @@ function harness({
 	missingModels?: string[];
 	config?: Record<string, unknown>;
 	model?: { provider: string; id: string };
+	argv?: string[];
 } = {}) {
 	const handlers = new Map<string, Function>();
 	const commands = new Map<string, Function>();
@@ -136,7 +139,13 @@ function harness({
 		get sessionName() { return sessionName; },
 		setCurrentModel(model: { provider: string; id: string }) { currentModel = model; },
 		async start() {
-			await handlers.get("session_start")?.({ reason }, ctx);
+			const originalArgv = process.argv;
+			if (argv) process.argv = argv;
+			try {
+				await handlers.get("session_start")?.({ reason }, ctx);
+			} finally {
+				process.argv = originalArgv;
+			}
 		},
 	};
 }
@@ -207,6 +216,46 @@ test("an interactive new session started on a company model does not ask again",
 	assert.deepEqual(h.selectCalls, []);
 	assert.equal(h.ctx.model.id, "group/company-first");
 	assert.equal((h.appended[0] as { data: { channel: string } }).data.channel, "company");
+});
+
+test("an interactive new session started on a personal model with --model keeps it without asking", async () => {
+	const h = harness({
+		mode: "tui",
+		model: { provider: "magpie", id: "group/daily" },
+		argv: ["node", "pi", "--model", "group/daily"],
+	});
+	await h.start();
+	assert.deepEqual(h.selectCalls, []);
+	assert.equal(h.ctx.model.id, "group/daily");
+	assert.equal(h.selected.length, 0);
+	assert.equal((h.appended[0] as { data: { channel: string } }).data.channel, "personal");
+});
+
+test("an interactive new session started on a personal model without --model still asks once", async () => {
+	const h = harness({
+		mode: "tui",
+		model: { provider: "magpie", id: "group/daily" },
+		argv: ["node", "pi"],
+	});
+	await h.start();
+	assert.equal(h.selectCalls.length, 1);
+});
+
+test("a -- terminator does not suppress the interactive consent prompt", async () => {
+	const h = harness({
+		mode: "tui",
+		model: { provider: "magpie", id: "group/daily" },
+		argv: ["node", "pi", "--", "--model", "group/daily"],
+	});
+	await h.start();
+	assert.equal(h.selectCalls.length, 1);
+});
+
+test("hasStartupModelArg only recognizes an explicit --model token before --", () => {
+	assert.equal(hasStartupModelArg(["node", "pi", "--model", "group/daily"]), true);
+	assert.equal(hasStartupModelArg(["node", "pi", "--model=group/daily"]), false);
+	assert.equal(hasStartupModelArg(["node", "pi"]), false);
+	assert.equal(hasStartupModelArg(["node", "pi", "--", "--model", "group/daily"]), false);
 });
 
 test("an interactive company selection uses the company group without renaming the session", async () => {

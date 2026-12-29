@@ -119,6 +119,15 @@ export function modelPermitted(config: ConsentConfig, channel: Channel, provider
 	return !isCompanyModel(config, provider, id);
 }
 
+/** True when Pi was started with an explicit `--model <pattern>` flag. */
+export function hasStartupModelArg(argv: string[] = process.argv): boolean {
+	for (const arg of argv) {
+		if (arg === "--") return false;
+		if (arg === "--model") return true;
+	}
+	return false;
+}
+
 export function personalState(originalTools: string[]): ChannelState {
 	return { channel: "personal", originalTools: [...originalTools] };
 }
@@ -310,7 +319,7 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 			if (currentIsCompany) {
 				next = companyState(initialTools);
 				keepModel = true;
-			} else if (ctx.mode !== "tui" || event.reason === "reload") {
+			} else if (ctx.mode !== "tui" || event.reason === "reload" || hasStartupModelArg()) {
 				next = personalState(initialTools);
 				keepModel = Boolean(current);
 			} else {
