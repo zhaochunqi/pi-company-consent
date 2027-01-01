@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import companyConsent, {
+	DEFAULT_CONFIG,
 	configPath,
 	globMatches,
 	hasConversation,
@@ -138,6 +139,18 @@ function harness({
 		get activeTools() { return [...activeTools]; },
 		get sessionName() { return sessionName; },
 		setCurrentModel(model: { provider: string; id: string }) { currentModel = model; },
+		async beforeAgentStart() {
+			const event = {
+				type: "before_agent_start",
+				messageType: "user",
+				systemPromptOptions: {
+					sections: {} as Record<string, string>,
+					forceSystemPrompt: undefined as string | undefined,
+				},
+			};
+			await handlers.get("before_agent_start")?.(event, ctx);
+			return event;
+		},
 		async start() {
 			const originalArgv = process.argv;
 			if (argv) process.argv = argv;
@@ -198,7 +211,7 @@ test("a new session started on a company model becomes COMPANY and keeps that mo
 	assert.equal(h.ctx.model.id, "api-local/local-qwen4-35b-a3b");
 	assert.equal(h.selected.length, 0);
 	assert.equal((h.appended[0] as { data: { channel: string } }).data.channel, "company");
-	await h.handlers.get("before_agent_start")?.({}, h.ctx);
+	await h.beforeAgentStart();
 	assert.equal(h.ctx.model.id, "api-local/local-qwen4-35b-a3b");
 });
 
@@ -394,7 +407,7 @@ test("an approved company-model pick keeps the picked model and upgrades the mar
 	assert.equal(h.selected.length, 0);
 	assert.equal((h.appended.at(-1) as { data: { channel: string } }).data.channel, "company");
 	assert.match(h.statuses.at(-1) ?? "", /COMPANY/);
-	await h.handlers.get("before_agent_start")?.({}, h.ctx);
+	await h.beforeAgentStart();
 	assert.equal(h.ctx.model.id, "api-local/local-qwen4-35b-a3b");
 });
 
@@ -425,7 +438,7 @@ test("a personal channel refuses to run a company model at agent start", async (
 	const h = harness();
 	await h.start();
 	h.setCurrentModel({ provider: "magpie", id: "group/company-first" });
-	await h.handlers.get("before_agent_start")?.({}, h.ctx);
+	await h.beforeAgentStart();
 	assert.equal(h.selected.at(-1), "magpie/group/personal");
 });
 
@@ -443,7 +456,7 @@ test("company sessions may pick any model without changing the channel", async (
 	assert.equal(h.confirmCalls.length, 0);
 	assert.equal(h.ctx.model.id, "api-local/local-qwen4-35b-a3b");
 	assert.equal(h.appended.length, appendedAfterStart);
-	await h.handlers.get("before_agent_start")?.({}, h.ctx);
+	await h.beforeAgentStart();
 	assert.equal(h.ctx.model.id, "api-local/local-qwen4-35b-a3b");
 });
 
@@ -455,7 +468,7 @@ test("company sessions may temporarily use the personal route", async () => {
 	h.setCurrentModel(personal);
 	await h.handlers.get("model_select")?.({ model: personal }, h.ctx);
 	const selectedBefore = h.selected.length;
-	await h.handlers.get("before_agent_start")?.({}, h.ctx);
+	await h.beforeAgentStart();
 	assert.equal(h.ctx.model.id, "group/personal");
 	assert.equal(h.selected.length, selectedBefore);
 	assert.equal(h.notifications.length, 0);
@@ -510,6 +523,7 @@ test("config defaults and overrides normalize safely", () => {
 	assert.equal(defaults.personalModel, "group/personal");
 	assert.equal(defaults.companyModel, "group/company-first");
 	assert.deepEqual(defaults.companyMatch, ["group/company-first"]);
+	assert.equal(defaults.channelPrompt, undefined);
 	const custom = normalizeConfig({
 		provider: "other",
 		personalModel: "group/private",
@@ -568,4 +582,78 @@ test("custom personal and company models are used for channel defaults", async (
 	assert.equal(h.ctx.model.id, "group/private");
 	await h.commands.get("company")?.("", h.ctx);
 	assert.equal(h.selected.at(-1), "magpie/group/work");
+});
+
+test("before_agent_start injects the PERSONAL channel fact without replacing the system prompt", async () => {
+	const h = harness();
+	await h.start();
+	const event = await h.beforeAgentStart();
+	assert.deepEqual(event.systemPromptOptions.sections, { "session-channel": "Session channel: PERSONAL" });
+	assert.equal(event.systemPromptOptions.forceSystemPrompt, undefined);
+});
+
+test("before_agent_start injects COMPANY after /company and an approved model-select upgrade", async () => {
+	const h = harness({ flags: { company: true } });
+	await h.start();
+	assert.equal((await h.beforeAgentStart()).systemPromptOptions.sections["session-channel"], "Session channel: COMPANY");
+
+	const upgraded = harness({ mode: "tui", confirmed: true });
+	await upgraded.start();
+	assert.equal(
+		(await upgraded.beforeAgentStart()).systemPromptOptions.sections["session-channel"],
+		"Session channel: PERSONAL",
+	);
+	const company = { provider: "magpie", id: "group/company-first" };
+	upgraded.setCurrentModel(company);
+	await upgraded.handlers.get("model_select")?.({ model: company }, upgraded.ctx);
+	assert.equal(
+		(await upgraded.beforeAgentStart()).systemPromptOptions.sections["session-channel"],
+		"Session channel: COMPANY",
+	);
+});
+
+test("/private after /company flips the injected channel fact on the next run", async () => {
+	const h = harness();
+	await h.start();
+	await h.commands.get("company")?.("", h.ctx);
+	assert.equal((await h.beforeAgentStart()).systemPromptOptions.sections["session-channel"], "Session channel: COMPANY");
+	await h.commands.get("private")?.("", h.ctx);
+	assert.equal((await h.beforeAgentStart()).systemPromptOptions.sections["session-channel"], "Session channel: PERSONAL");
+});
+
+test("channelPrompt config overrides are honored and wrong-typed values fall back", async () => {
+	const custom = harness({
+		config: { channelPrompt: { personal: "Personal routing active", company: "Company routing active" } },
+	});
+	await custom.start();
+	assert.equal(
+		(await custom.beforeAgentStart()).systemPromptOptions.sections["session-channel"],
+		"Personal routing active",
+	);
+	await custom.commands.get("company")?.("", custom.ctx);
+	assert.equal(
+		(await custom.beforeAgentStart()).systemPromptOptions.sections["session-channel"],
+		"Company routing active",
+	);
+
+	const malformed = normalizeConfig({ channelPrompt: { personal: 42, company: "   " } });
+	assert.equal(malformed.channelPrompt, undefined);
+	const fallback = harness({ config: { channelPrompt: { personal: 42, company: [] } }, flags: { company: true } });
+	await fallback.start();
+	assert.equal(
+		(await fallback.beforeAgentStart()).systemPromptOptions.sections["session-channel"],
+		"Session channel: COMPANY",
+	);
+});
+
+test("default channel prompt and config carry no personal identifiers", async () => {
+	assert.equal(DEFAULT_CONFIG.channelPrompt, undefined);
+	const h = harness();
+	await h.start();
+	const text = (await h.beforeAgentStart()).systemPromptOptions.sections["session-channel"];
+	assert.equal(text, "Session channel: PERSONAL");
+	for (const identifier of ["nas-media", "home-repo", "zhaochunqi", "zhaochunqi-hj"]) {
+		assert.equal(JSON.stringify(DEFAULT_CONFIG).includes(identifier), false);
+		assert.equal(text.includes(identifier), false);
+	}
 });

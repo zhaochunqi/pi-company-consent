@@ -36,6 +36,7 @@ magpie pi group/personal
 - `provider`：Pi 里承载路由组模型的 provider id。
 - `personalModel` / `companyModel`：两个通道的默认模型 id。
 - `companyMatch`：匹配公司侧模型的 glob 模式（对 `provider` 下的模型 id 匹配，例如 `api-local/*`、`group/company*`）。
+- `channelPrompt`（可选）：覆盖注入系统提示的通道文本，形如 `{"personal": "...", "company": "..."}`；缺失或类型错误的字段回退为 `Session channel: PERSONAL` / `Session channel: COMPANY`。
 
 除 `companyMatch` 外上述值即内置默认值；`companyMatch` 默认为 `["group/company-first"]`。
 
@@ -58,6 +59,10 @@ pi --company                    # 公司优先，个人兜底
   - 个人通道选到公司模型（按 `companyMatch`）时询问一次；确认后保留所选模型并把会话标记为 COMPANY，拒绝则退回个人默认模型。非交互会话无法确认，会直接退回。
   - 新会话启动时如果已经带了模型（例如调度器传入的 `pi --model …`），就按这个模型判定：匹配公司侧则 COMPANY，否则 PERSONAL，并保留该模型而不是换成通道默认模型。
 - footer 显示 `PERSONAL` / `COMPANY`，不改写用户会话名；遗留的纯标记名称会被清除。
+
+## 系统提示中的通道字段
+
+每次运行前，`before_agent_start` 都会在 `systemPromptOptions.sections` 中设置结构化的 `session-channel` 段，内容只有一行：`Session channel: PERSONAL` 或 `Session channel: COMPANY`（Pi 会包装成 `<session-channel>…</session-channel>`，只增量补丁变化的段）。文本直接读取当前通道状态，因此 `/company`、`/private` 以及确认后的公司模型升级会在下一轮自动生效，无需额外记录。可通过配置里的 `channelPrompt` 覆盖任一通道的文本；扩展不会替换整个系统提示。
 
 ## 单次公司提问
 

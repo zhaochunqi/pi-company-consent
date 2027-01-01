@@ -7,6 +7,12 @@ const STATE_ENTRY = "company-consent-state";
 const STATUS_KEY = "company-consent";
 const ASK_STATUS_KEY = "company-consent-ask";
 const ASK_TIMEOUT_MS = 180_000;
+const CHANNEL_SECTION = "session-channel";
+
+export interface ChannelPromptConfig {
+	personal?: string;
+	company?: string;
+}
 
 export interface ConsentConfig {
 	/** Provider holding the routing-group models (Pi provider id). */
@@ -17,6 +23,8 @@ export interface ConsentConfig {
 	companyModel: string;
 	/** Glob patterns over model ids (of `provider`) that mark a model as a company model. */
 	companyMatch: string[];
+	/** Optional overrides for the text injected into the session-channel prompt section. */
+	channelPrompt?: ChannelPromptConfig;
 }
 
 export const DEFAULT_CONFIG: ConsentConfig = {
@@ -56,6 +64,15 @@ function stringList(value: unknown): string[] | undefined {
 	return list.length === value.length ? list : undefined;
 }
 
+function channelPromptConfig(value: unknown): ChannelPromptConfig | undefined {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	const input = value as Record<string, unknown>;
+	const result: ChannelPromptConfig = {};
+	if (typeof input.personal === "string" && input.personal.trim()) result.personal = input.personal;
+	if (typeof input.company === "string" && input.company.trim()) result.company = input.company;
+	return Object.keys(result).length > 0 ? result : undefined;
+}
+
 /** Merge a parsed JSON config over the built-in defaults, ignoring wrong-typed fields. */
 export function normalizeConfig(raw: unknown): ConsentConfig {
 	const input = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
@@ -67,12 +84,20 @@ export function normalizeConfig(raw: unknown): ConsentConfig {
 	const companyModel =
 		typeof input.companyModel === "string" && input.companyModel ? input.companyModel : DEFAULT_CONFIG.companyModel;
 	const companyMatch = stringList(input.companyMatch) ?? [...DEFAULT_CONFIG.companyMatch];
+	const channelPrompt = channelPromptConfig(input.channelPrompt);
 	return {
 		provider,
 		personalModel,
 		companyModel,
 		companyMatch: [...companyMatch],
+		...(channelPrompt ? { channelPrompt } : {}),
 	};
+}
+
+function channelPromptText(config: ConsentConfig, channel: Channel): string {
+	const override = config.channelPrompt?.[channel];
+	if (typeof override === "string" && override.trim()) return override;
+	return `Session channel: ${channel.toUpperCase()}`;
 }
 
 /** Where the config file lives: `PI_COMPANY_CONSENT_CONFIG`, else `<agent-dir>/company-consent.json`. */
@@ -364,8 +389,11 @@ export default function companyConsent(pi: ExtensionAPI, options: CompanyConsent
 		notify(ctx, `Session upgraded to COMPANY for ${provider}/${id}.`);
 	});
 
-	pi.on("before_agent_start", async (_event, ctx) => {
+	pi.on("before_agent_start", async (event, ctx) => {
 		if (!applying) await enforceModel(ctx);
+		if (event.systemPromptOptions?.sections) {
+			event.systemPromptOptions.sections[CHANNEL_SECTION] = channelPromptText(config, activeState.channel);
+		}
 	});
 
 	pi.registerCommand("company", {
